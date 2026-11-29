@@ -146,6 +146,8 @@ def run(cmd, **kw):
 # the CD key and each other's folders. A run holds this lock (flock: let go however the run ends) while its client runs.
 CLIENT_LOCK = '/tmp/nwn-director-client.lock'
 CLIENT_NAME = 'nwmain-linux'
+# The Windows client under Wine (--windows) shows up under this name.
+WINDOWS_CLIENT_NAME = 'nwmain.exe'
 
 
 def dies_with_us(cmd):
@@ -162,7 +164,7 @@ def other_clients(ours=()):
         if p.isdigit() and int(p) not in ours:
             try:
                 with open(f'/proc/{p}/comm', encoding='utf-8', errors='replace') as f:
-                    if f.read().strip() == CLIENT_NAME:
+                    if f.read().strip() in (CLIENT_NAME, WINDOWS_CLIENT_NAME):
                         pids.append(int(p))
             except OSError:
                 pass
@@ -275,12 +277,14 @@ def stop_process(proc):
 
 
 def save_client_logs(cdir, out):
-    """The client's own logs (with --local, the server's too) into out/logs."""
-    logs = os.path.join(cdir, 'logs')
-    if os.path.isdir(logs) and out:
-        os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
-        for f in glob.glob(os.path.join(logs, '*.txt')):
-            shutil.copy2(f, os.path.join(out, 'logs'))
+    """The client's own logs (with --local, the server's too) into out/logs, and its crash reports, if it crashed,
+    into out/crashreport."""
+    for sub, pattern in (('logs', '*.txt'), ('crashreport', '*.nwcrash.txt')):
+        found = glob.glob(os.path.join(cdir, sub, pattern))
+        if found and out:
+            os.makedirs(os.path.join(out, sub), exist_ok=True)
+            for f in found:
+                shutil.copy2(f, os.path.join(out, sub))
 
 
 # ---------------------------------------------------------------- reading the module
@@ -1311,13 +1315,43 @@ def vault_character(cdir, character):
     shutil.copy2(character, os.path.join(vault, VAULT_NAME))
 
 
+# --windows: the Wine folder the Windows client runs in, made on first use and kept between runs.
+WINE_PREFIX = os.path.expanduser('~/.cache/nwn-director/wine')
+
+
+def wine_prefix():
+    """WINE_PREFIX, made with wineboot when it isn't there yet (about 10 seconds)."""
+    if not os.path.exists(os.path.join(WINE_PREFIX, 'system.reg')):
+        log(f'making the Wine folder for the Windows client: {WINE_PREFIX}')
+        os.makedirs(WINE_PREFIX, exist_ok=True)
+        run(['wineboot', '-i'], env=dict(os.environ, WINEPREFIX=WINE_PREFIX, WINEDEBUG='-all'), capture_output=True)
+    return WINE_PREFIX
+
+
+def stop_wine():
+    """End the Wine folder's processes once the client has gone (wineserver lingers a few seconds otherwise)."""
+    subprocess.run(['wineserver', '-k'], env=dict(os.environ, WINEPREFIX=WINE_PREFIX), capture_output=True)
+
+
+def client_binary(game, windows=False):
+    return os.path.join(game, 'bin', 'win32', 'nwmain.exe') if windows else \
+        os.path.join(game, 'bin', 'linux-x86', 'nwmain-linux')
+
+
 def start_client(args, game, cdir, logfile):
-    binary = os.path.join(game, 'bin', 'linux-x86', 'nwmain-linux')
+    windows = getattr(args, 'windows', False)
+    binary = client_binary(game, windows)
     env = client_env(args, os.environ)
+    userdir = cdir
+    if windows:
+        # The Windows client, as players on Windows run it, under Wine; it takes Windows paths.
+        env.update(WINEPREFIX=wine_prefix(), WINEDEBUG='-all')
+        userdir = subprocess.run(['winepath', '-w', cdir], env=env, capture_output=True, text=True,
+                                 check=True).stdout.strip()
     # --local: the client's own server plays the module (it is in the client's modules folder), and the client
     # joins it by itself: no Docker, no CD key check, no character to pick.
-    cmd = [binary, '-userdirectory', cdir] + (['+TestNewModule', LOCAL_MODULE] if args.local else
-                                              ['+connect', f'127.0.0.1:{args.port}'])
+    cmd = ([shutil.which('wine') or 'wine'] if windows else []) + [binary, '-userdirectory', userdir] + (
+        ['+TestNewModule', LOCAL_MODULE] if args.local else ['+connect', f'127.0.0.1:{args.port}'])
     if args.stills:
         # Drawn on the CPU (Mesa's llvmpipe), with no sound device.
         env.update(LIBGL_ALWAYS_SOFTWARE='1', GALLIUM_DRIVER='llvmpipe', __GLX_VENDOR_LIBRARY_NAME='mesa',
@@ -1574,10 +1608,10 @@ def screen_locked():
 
 # ---------------------------------------------------------------- commands
 
-def find_game(arg):
+def find_game(arg, windows=False):
     for d in ([arg] if arg else ([os.environ['NWN_ROOT']] if os.environ.get('NWN_ROOT') else []) + GAME_DIRS):
         d = os.path.expanduser(d)
-        if os.path.exists(os.path.join(d, 'bin', 'linux-x86', 'nwmain-linux')):
+        if os.path.exists(client_binary(d, windows)):
             return d
     die('no NWN:EE install found; give it with --game (or $NWN_ROOT)')
 
@@ -1715,7 +1749,8 @@ def remove_server_files(image, work):
 
 
 def check_tools(args):
-    tools = ([] if args.local else ['docker']) + ['nwn_erf', 'nwn_gff', 'nwn_script_comp', 'ffmpeg', 'xdotool']
+    tools = ([] if args.local else ['docker']) + ['nwn_erf', 'nwn_gff', 'nwn_script_comp', 'ffmpeg', 'xdotool'] + (
+        ['wine', 'wineboot', 'winepath', 'wineserver'] if args.windows else [])
     tools += ['Xvfb'] if args.stills or args.vglrun else ['xrandr']
     for tool in tools:
         if not shutil.which(tool):
@@ -1736,7 +1771,7 @@ def cmd_film(args):
         if screen_locked():
             die('the screen is locked; unlock it and run again')
     check_tools(args)
-    game = find_game(args.game)
+    game = find_game(args.game, args.windows)
     out = os.path.abspath(args.out or os.path.join('out', datetime.datetime.now().strftime('%Y%m%d-%H%M%S')))
     os.makedirs(out, exist_ok=True)
     args.lock = machine_lock(args.lock_wait)   # held until the run ends
@@ -1809,6 +1844,8 @@ def cmd_film(args):
             # SIGKILL: on a normal quit the client crashes tearing down the cameraman's cutscene
             # invisibility effect and leaves a crash dialog on the desktop.
             stop_process(client)
+        if args.windows:
+            stop_wine()
         stop_process(xvfb)
         if slog:
             slog.close()
@@ -1903,6 +1940,8 @@ def main():
     f.add_argument('--stills', type=int, default=0, metavar='N',
                    help='spots as N stills (one every 360/N degrees) and a contact sheet instead of a video, '
                         'drawn on the CPU in a virtual display: no GPU, and your desktop is left alone')
+    f.add_argument('--windows', action='store_true',
+                   help="the game's Windows client under Wine instead of the Linux one (README: The Windows client)")
     f.add_argument('--desktop', action='store_true',
                    help='film on your desktop even when VirtualGL is there (videos only)')
     f.add_argument('--vglrun', metavar='PATH',
