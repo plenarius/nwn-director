@@ -141,7 +141,11 @@ Options (`./director.py film --help` for all of them):
 | `--game DIR` | your NWN:EE install, if it isn't found by itself |
 | `--user-dir DIR` | your NWN user folder, if it isn't `~/.local/share/Neverwinter Nights` |
 | `--hak-dir DIR`, `--tlk-dir DIR` | the module's haks and TLK, if they aren't in your user folder |
-| `--client-dir DIR` | the cameraman client's own user folder (default `~/.cache/nwn-director/client`) |
+| `--client-dir DIR` | the cameraman client's own user folder, kept between runs (default: a fresh one each run, removed after) |
+| `--local` | run the module on the client's own server instead of Docker: no Docker, CD key or character ([On a shared machine](#on-a-shared-machine)) |
+| `--cd-key FILE` | a CD key file for the client instead of your user folder's, removed from the client's folder after |
+| `--lock-wait N` | seconds to wait for another game client on the machine to finish (default 3600; 0: fail at once) |
+| `--time-limit N` | stop the run after N seconds, killing its client and display (default 7200; 0: none) |
 | `--port N` | the server's port on `127.0.0.1` (default 5121; change it if a server of yours already uses it) |
 | `--image IMAGE` | the server image, to match your client's version |
 | `--keep-server` | leave the server running afterwards (`docker logs nwn-director`) |
@@ -319,7 +323,8 @@ mean difference) into `report.json`, most changed first, and for each changed on
 | `--only A,B` | only these windows of the shot list |
 | `--haks`, `--module`, `--tlk` | the same as SOURCE, as options; `--tlk` a custom TLK |
 | `--out DIR`, `--game DIR`, `--user-dir DIR`, `--hak-dir DIR`, `--tlk-dir DIR`, `--port N`, `--image IMAGE` | as for `film` |
-| `--client-dir DIR` | the GUI client's own user folder (default `~/.cache/nwn-director/gui-client`) |
+| `--client-dir DIR` | the GUI client's own user folder, kept between runs (default: a fresh one each run) |
+| `--cd-key FILE`, `--lock-wait N`, `--time-limit N` | as for `film` |
 
 **Deterministic:** the client's settings are written afresh before every run (no key bindings or window layout
 of yours: its folder is its own, and `nwnplayer.ini` and `settings.tml` are deleted first), so every window opens
@@ -416,6 +421,35 @@ The cameraman logs in with your CD key, so the server checks it online like any 
 - **Now and then the master server can't check the key** and the server refuses the login ("unable
   to verify your password"). If the cameraman hasn't joined after 2 minutes, nwn-director starts
   the client once more, which usually gets in.
+
+## On a shared machine
+
+nwn-director can run on a server that several people or agents share, with no desktop, GPU or CD key:
+
+```sh
+NWN_ROOT=/path/to/game ./director.py film mymodule.mod --local --stills 4 \
+    --spot myarea@40,60/90 --hak-dir haks/ --tlk-dir tlk/ --out out/a --time-limit 1200
+./director.py compare out/a out/b      # the same spots from another module: A | B | difference
+```
+
+- **`--local`** plays the module on the client's own server (`+TestNewModule`) instead of the server in Docker: no
+  Docker, no CD key (nothing is checked online) and no `--character` (a pregenerated one is the cameraman, unless you
+  give one). Its server's log is the client's (`logs/nwclientLog1.txt`, copied into the out folder).
+- **One game client at a time.** A run holds a lock (`/tmp/nwn-director-client.lock`) while its client runs, and waits
+  for another run's, and for any other game client on the machine, to finish (`--lock-wait`, 0 to fail at once,
+  saying whose it is).
+- **A time limit** (`--time-limit`, 2 hours by default): the run stops, as it does on Ctrl-C or SIGTERM, killing its
+  client (outright: it ignores SIGTERM) and its virtual display. If nwn-director itself is killed, they go with it
+  (`setpriv --pdeathsig`, util-linux), and the next run removes the work folder it left (`~/.cache/nwn-director`).
+- **A client folder of its own each run**, made afresh and removed after: no settings, module, logs or key of an
+  earlier run, or of another person's. `--client-dir` keeps one between runs, still without an earlier run's module
+  and logs.
+- **`--cd-key FILE`**: a key file (`cdkey.ini` with `YourKey=`, or `nwncdkey.ini`) given to the client for the run
+  (also as `BDX_KEY_GAME_KEY`), never printed, and removed from the client's folder at the end.
+- **The game** is found from `--game`, else `$NWN_ROOT`, else the usual places.
+- **Comparing two modules** (an area before and after a change): the same `--spot`s with `--stills` on each, then
+  `compare A B` writes, for each still the two have, a score and a side-by-side `A | B | difference` (as for
+  [GUI shots](#gui-shots)), most changed first in `report.json`.
 
 ## Known limits
 

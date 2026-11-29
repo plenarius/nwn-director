@@ -4,6 +4,16 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **On a shared machine** ([README](README.md#on-a-shared-machine)): `film --local` plays the module on the client's
+  own server, so stills need no Docker, CD key or character; one game client at a time per machine (a lock, and a
+  wait for other clients, `--lock-wait`); `--time-limit` (2 hours by default) and SIGTERM stop a run through its
+  cleanup, and a killed run takes its client and virtual display with it; `--cd-key FILE`; the game from `$NWN_ROOT`.
+- **A fresh client folder each run** (`film`, `gui`), removed after: an earlier run's settings, module and logs no
+  longer carry over. `--client-dir` keeps one. The client's logs are copied into the out folder (`logs/`).
+- **The client gets the haks and TLK the server gets** (`--hak-dir`, `--tlk-dir`), not always your user folder's.
+- **`compare A B`**: `gui-compare` under a name that fits stills too; contact sheets are left out of the comparison.
+- **A virtual display already taken** between the look and Xvfb's start is passed over for the next number.
+
 - **`film --flight FILE`: flights.** Long camera moves from keyframes (where, how high, which way or what to look at,
   how steep), flown smoothly in their own time, with looks per flight and an optional nightfall during the flight
   ([README: Flights](README.md#flights)). An invisible carrier walks the keys' points on a smooth curve at eased,

@@ -702,3 +702,116 @@ class Recording(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SharedMachine(unittest.TestCase):
+    """The one-client lock, CD key files and the client folder a shared machine needs."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+
+    def test_lock_busy_fails_without_waiting(self):
+        path = os.path.join(self.dir, 'lock')
+        held = d.machine_lock(0, path)
+        self.addCleanup(held.close)
+        with mock.patch('sys.argv', ['director.py', 'film']):
+            with self.assertRaises(SystemExit) as e:
+                d.machine_lock(0, path)
+        self.assertIn('holds', str(e.exception.code))
+        self.assertIn(f'PID {os.getpid()}', str(e.exception.code))
+
+    def test_lock_free_again_once_closed(self):
+        path = os.path.join(self.dir, 'lock')
+        d.machine_lock(0, path).close()
+        d.machine_lock(0, path).close()
+
+    def test_lock_waits_for_other_clients(self):
+        with mock.patch.object(d, 'other_clients', return_value=[4242]):
+            with self.assertRaises(SystemExit) as e:
+                d.machine_lock(0, os.path.join(self.dir, 'lock'))
+        self.assertIn('4242', str(e.exception.code))
+
+    def test_key_file(self):
+        for text, key in (('[NWN1]\nYourKey=ABCDE-FGHIJ\n', 'ABCDE-FGHIJ'), ('[CDKEY]\nKey1 = KLMNO\n', 'KLMNO'),
+                          ('[NWN1]\n', None)):
+            path = os.path.join(self.dir, 'k.ini')
+            with open(path, 'w') as fh:
+                fh.write(text)
+            self.assertEqual(d.key_file(path), key)
+
+    def test_put_key_keeps_name_and_is_private(self):
+        src = os.path.join(self.dir, 'nwncdkey.ini')
+        with open(src, 'w') as fh:
+            fh.write('Key1=X\n')
+        cdir = os.path.join(self.dir, 'client')
+        os.makedirs(cdir)
+        copy = d.put_key(types.SimpleNamespace(cd_key=src), cdir)
+        self.assertEqual(copy, os.path.join(cdir, 'nwncdkey.ini'))
+        self.assertEqual(os.stat(copy).st_mode & 0o777, 0o600)
+        other = os.path.join(self.dir, 'test.key')
+        shutil.copy(src, other)
+        self.assertEqual(d.put_key(types.SimpleNamespace(cd_key=other), cdir), os.path.join(cdir, 'cdkey.ini'))
+        self.assertIsNone(d.put_key(types.SimpleNamespace(cd_key=None), cdir))
+
+    def test_client_env_key(self):
+        env = d.client_env(types.SimpleNamespace(game_key='K'), {'A': '1'})
+        self.assertEqual((env['A'], env['BDX_KEY_GAME_KEY']), ('1', 'K'))
+        self.assertNotIn('BDX_KEY_GAME_KEY', d.client_env(types.SimpleNamespace(), {}))
+
+    def test_dies_with_us(self):
+        with mock.patch('shutil.which', return_value='/usr/bin/setpriv'):
+            self.assertEqual(d.dies_with_us(['x']), ['/usr/bin/setpriv', '--pdeathsig', 'KILL', '--', 'x'])
+        with mock.patch('shutil.which', return_value=None):
+            self.assertEqual(d.dies_with_us(['x']), ['x'])
+
+    def client_args(self, **kw):
+        user = os.path.join(self.dir, 'user')
+        os.makedirs(os.path.join(self.dir, 'client', 'currentgame'), exist_ok=True)
+        for sub in ('haks', 'oldhaks'):
+            os.makedirs(os.path.join(self.dir, sub), exist_ok=True)
+        if not os.path.lexists(os.path.join(self.dir, 'client', 'hak')):
+            os.symlink(os.path.join(self.dir, 'oldhaks'), os.path.join(self.dir, 'client', 'hak'))
+        args = dict(client_dir=os.path.join(self.dir, 'client'), user_dir=user, hak_dir=os.path.join(self.dir, 'haks'),
+                    tlk_dir=os.path.join(self.dir, 'tlks'), stills=4, vglrun=None, local=True, port=5130,
+                    character=None, cd_key=None)
+        args.update(kw)
+        return types.SimpleNamespace(**args)
+
+    def test_local_client_folder(self):
+        args = self.client_args()
+        cdir = d.prepare_client(args)
+        # A stale module is gone; the haks given are linked in place of an old folder.
+        self.assertFalse(os.path.exists(os.path.join(cdir, 'currentgame')))
+        self.assertEqual(os.path.realpath(os.path.join(cdir, 'hak')), os.path.realpath(args.hak_dir))
+        with open(os.path.join(cdir, 'settings.tml'), 'rb') as fh:
+            settings = tomllib.load(fh)
+        self.assertEqual(settings['server']['net']['port'], 5130)
+        self.assertIs(settings['game']['character-generation']['show-pregenerated'], True)
+        self.assertIs(settings['server']['autosave']['enabled'], False)
+
+    def test_local_with_character_hides_pregenerated(self):
+        char = os.path.join(self.dir, 'c.bic')
+        open(char, 'w').close()
+        cdir = d.prepare_client(self.client_args(character=char))
+        with open(os.path.join(cdir, 'settings.tml'), 'rb') as fh:
+            self.assertIs(tomllib.load(fh)['game']['character-generation']['show-pregenerated'], False)
+        self.assertTrue(os.path.exists(os.path.join(cdir, 'localvault', d.VAULT_NAME)))
+
+    def test_file_log_ends_with_client(self):
+        path = os.path.join(self.dir, 'log.txt')
+        with open(path, 'w') as fh:
+            fh.write('[x] DIRECTOR: module loaded\n')
+        client = types.SimpleNamespace(poll=lambda: 1, returncode=1)
+        slog = d.ServerLog(path, client)
+        self.assertIn('module loaded', slog.wait_for('module loaded', 5))
+        with self.assertRaises(SystemExit) as e:
+            slog.next(5)
+        self.assertIn('client stopped (exit 1)', str(e.exception.code))
+        slog.close()
+
+    def test_remove_dead_runs(self):
+        for name in ('work-abc', 'gui-def', 'areas-ghi'):
+            os.makedirs(os.path.join(self.dir, name, 'client'))
+        d.remove_dead_runs(self.dir)
+        self.assertEqual(os.listdir(self.dir), ['areas-ghi'])
