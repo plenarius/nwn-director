@@ -26,6 +26,7 @@ See README.md for requirements and how it works.
 import argparse
 import concurrent.futures
 import datetime
+import fcntl
 import glob
 import json
 import math
@@ -119,6 +120,13 @@ NEW_SETTINGS = {
     ('client.identity', 'name'): '"director"',
 }
 
+# --local: the module's copy as the client's own server plays it (its modules folder), and that server's settings.
+LOCAL_MODULE = 'director'
+LOCAL_SETTINGS = {
+    ('server.autosave', 'enabled'): 'false',
+    ('server', 'reload-when-empty'): 'false',
+}
+
 
 def log(msg):
     print(f'director: {msg}', flush=True)
@@ -130,6 +138,149 @@ def die(msg):
 
 def run(cmd, **kw):
     return subprocess.run(cmd, check=True, **kw)
+
+
+# ---------------------------------------------------------------- sharing a machine
+
+# One game client at a time on a machine: on a server several people or agents share, two clients fought over the CPU,
+# the CD key and each other's folders. A run holds this lock (flock: let go however the run ends) while its client runs.
+CLIENT_LOCK = '/tmp/nwn-director-client.lock'
+CLIENT_NAME = 'nwmain-linux'
+
+
+def dies_with_us(cmd):
+    """cmd started so that it is killed when nwn-director ends, however it ends (killed itself included): a client
+    left running keeps the machine's lock, display and CD key, and ignores SIGTERM. setpriv (util-linux) sets it."""
+    setpriv = shutil.which('setpriv')
+    return [setpriv, '--pdeathsig', 'KILL', '--'] + cmd if setpriv else cmd
+
+
+def other_clients(ours=()):
+    """PIDs of game clients running on this machine (by process name), but ours."""
+    pids = []
+    for p in os.listdir('/proc'):
+        if p.isdigit() and int(p) not in ours:
+            try:
+                with open(f'/proc/{p}/comm', encoding='utf-8', errors='replace') as f:
+                    if f.read().strip() == CLIENT_NAME:
+                        pids.append(int(p))
+            except OSError:
+                pass
+    return pids
+
+
+def machine_lock(wait, path=CLIENT_LOCK):
+    """Take the machine's one-client lock, waiting up to wait seconds (0: not at all) for the run that holds it and
+    then for any client not started by nwn-director. Dies if they don't finish in time. Returns the lock's file, which
+    must stay open for the run."""
+    end = time.time() + wait
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+    try:
+        os.fchmod(fd, 0o666)   # another user's runs take it too
+    except OSError:
+        pass
+    f = os.fdopen(fd, 'r+')
+    told = False
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            f.seek(0)
+            holder = f.read().strip() or 'another run'
+            if time.time() >= end:
+                die(f'another game client run holds {path} ({holder}); --lock-wait to wait longer')
+            if not told:
+                log(f'waiting for another game client run to finish ({holder})')
+                told = True
+            time.sleep(min(5.0, max(0.1, end - time.time())))
+    f.seek(0)
+    f.truncate()
+    f.write(f'PID {os.getpid()}, user {os.environ.get("USER", os.getuid())}, since '
+            f'{datetime.datetime.now():%H:%M:%S}: {" ".join(sys.argv[:2])}\n')
+    f.flush()
+    told = False
+    while others := other_clients():
+        if time.time() >= end:
+            die(f'a game client not started by nwn-director is running (PID {", ".join(map(str, others))})')
+        if not told:
+            log(f'waiting for a game client not started by nwn-director to end (PID {", ".join(map(str, others))})')
+            told = True
+        time.sleep(5)
+    return f
+
+
+def remove_dead_runs(cache):
+    """Work folders (with their client folder, and any CD key copy) of runs killed outright, which had no cleanup.
+    Only called with the machine's lock held, so no run of film or gui is using one."""
+    for work in glob.glob(os.path.join(cache, 'work-*')) + glob.glob(os.path.join(cache, 'gui-*')):
+        log(f'removing {work}, left by a run that was killed')
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def stop_on_signals(limit):
+    """SIGTERM, SIGHUP and the time limit (seconds, 0 none) end the run as Ctrl-C does: through its cleanup, which
+    kills the client and its display. (A run killed outright takes them with it: dies_with_us.)"""
+    def stop(signum, frame):
+        signal.alarm(0)
+        for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
+            signal.signal(s, signal.SIG_IGN)   # one stop: let the cleanup finish
+        why = f'the time limit ({limit:g} s)' if signum == signal.SIGALRM else signal.Signals(signum).name
+        sys.exit(f'director: stopped by {why}')
+    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
+        signal.signal(s, stop)
+    if limit:
+        signal.alarm(int(limit))
+
+
+def key_file(path):
+    """The CD key in a key file (cdkey.ini's YourKey=, or a Key= line), or None. Never printed."""
+    with open(path, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            m = re.match(r'\s*(?:YourKey|Key\d*)\s*=\s*(\S+)', line, re.I)
+            if m:
+                return m.group(1)
+    return None
+
+
+def put_key(args, cdir):
+    """--cd-key FILE into the client's folder (as cdkey.ini unless it is an nwncdkey.ini), readable only by us; the
+    key goes to the client as BDX_KEY_GAME_KEY too (start_client). Returns the copy's path, or None."""
+    if not getattr(args, 'cd_key', None):
+        return None
+    name = os.path.basename(args.cd_key) if os.path.basename(args.cd_key) in ('cdkey.ini', 'nwncdkey.ini') \
+        else 'cdkey.ini'
+    dst = os.path.join(cdir, name)
+    shutil.copyfile(args.cd_key, dst)
+    os.chmod(dst, 0o600)
+    return dst
+
+
+def client_env(args, env):
+    """The client's environment: no crash dialog to hang on, and the --cd-key's key."""
+    env = dict(env, NWN_SILENT_CRASH_HANDLER='1')
+    if getattr(args, 'game_key', None):
+        env['BDX_KEY_GAME_KEY'] = args.game_key
+    return env
+
+
+def stop_process(proc):
+    """Kill a process outright (the client ignores SIGTERM) and wait until it has gone."""
+    if proc and proc.poll() is None:
+        proc.kill()
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            log(f'process {proc.pid} did not end after SIGKILL')
+
+
+def save_client_logs(cdir, out):
+    """The client's own logs (with --local, the server's too) into out/logs."""
+    logs = os.path.join(cdir, 'logs')
+    if os.path.isdir(logs) and out:
+        os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
+        for f in glob.glob(os.path.join(logs, '*.txt')):
+            shutil.copy2(f, os.path.join(out, 'logs'))
 
 
 # ---------------------------------------------------------------- reading the module
@@ -950,15 +1101,47 @@ class ServerLog:
     """The server's log, line by line, as the image mirrors it to stdout. Read on a thread, so
     waiting for a line can time out."""
 
-    def __init__(self):
-        self.proc = subprocess.Popen(['docker', 'logs', '-f', CONTAINER], stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, text=True, errors='replace')
+    where, client = 'docker logs nwn-director', None
+
+    def __init__(self, path=None, client=None):
+        """Docker's log of the server; or with path, the client's log file (--local: the server runs in the client,
+        and its log ends when the client does)."""
         self.queue = queue.Queue()
-        threading.Thread(target=self._read, daemon=True).start()
+        self.proc, self.path, self.client, self.closed = None, path, client, False
+        if path:
+            self.where = f"the client's log, {path}"
+        if path:
+            threading.Thread(target=self._tail, daemon=True).start()
+        else:
+            self.proc = subprocess.Popen(['docker', 'logs', '-f', CONTAINER], stdout=subprocess.PIPE,
+                                         stderr=subprocess.STDOUT, text=True, errors='replace')
+            threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
         for line in self.proc.stdout:
             self.queue.put(line.strip())
+        self.queue.put(None)
+
+    def _tail(self):
+        f, part = None, ''
+        while not self.closed:
+            if f is None:
+                try:
+                    f = open(self.path, encoding='utf-8', errors='replace')
+                except FileNotFoundError:
+                    pass
+            chunk = f.readline() if f else ''
+            if chunk:
+                part += chunk
+                if part.endswith('\n'):
+                    self.queue.put(part.strip())
+                    part = ''
+                continue
+            if self.client and self.client.poll() is not None:
+                break
+            time.sleep(0.2)
+        if f:
+            f.close()
         self.queue.put(None)
 
     def next(self, timeout):
@@ -968,7 +1151,10 @@ class ServerLog:
         except queue.Empty:
             return None
         if line is None:
-            die('the server stopped; see: docker logs nwn-director')
+            if self.client and self.client.poll() is not None:
+                die(f'the game client stopped (exit {self.client.returncode}); see client.log and logs/ in the out '
+                    'folder')
+            die(f'the server stopped; see {self.where}')
         return line
 
     def wait_for(self, pattern, timeout, fatal=True):
@@ -979,18 +1165,20 @@ class ServerLog:
                 return line
         if not fatal:
             return None
-        die(f'timed out waiting for "{pattern}" in the server log (docker logs nwn-director)')
+        die(f'timed out waiting for "{pattern}" in the server log ({self.where})')
 
     def lines(self, quiet_timeout):
         """Lines until none comes for quiet_timeout seconds."""
         while True:
             line = self.next(quiet_timeout)
             if line is None:
-                die(f'the server log went quiet for {quiet_timeout} s (docker logs nwn-director)')
+                die(f'the server log went quiet for {quiet_timeout} s ({self.where})')
             yield line
 
     def close(self):
-        self.proc.kill()
+        self.closed = True
+        if self.proc:
+            self.proc.kill()
 
 
 # ---------------------------------------------------------------- client
@@ -1063,27 +1251,50 @@ def client_aliases(ini, user, cdir):
         f.writelines(lines)
 
 
+# Left in a client folder by an earlier run: the module it played (a client given the same name plays its old copy),
+# its logs and temporary files.
+STALE_CLIENT_DIRS = ('currentgame', 'logs', 'temp', 'tempclient')
+
+
 def prepare_client(args):
-    """The cameraman's own user folder, made from the player's: their keys and haks, film settings,
-    and a local vault holding only the cameraman's character."""
+    """The cameraman's own user folder (args.client_dir: by default one made for this run), made from the player's:
+    their keys and settings (or --cd-key), the module's haks and TLK, film settings, and a local vault holding only
+    the cameraman's character. With --local, the server's port too."""
     cdir = os.path.expanduser(args.client_dir)
     user = os.path.expanduser(args.user_dir)
     os.makedirs(cdir, exist_ok=True)
+    for d in STALE_CLIENT_DIRS:
+        shutil.rmtree(os.path.join(cdir, d), ignore_errors=True)
     for f in ('cdkey.ini', 'nwncdkey.ini', 'cryptographic_secret', 'nwn.ini', 'nwnplayer.ini', 'userpatch.ini'):
         if os.path.exists(os.path.join(user, f)):
             shutil.copy2(os.path.join(user, f), os.path.join(cdir, f))
+    args.key_copy = put_key(args, cdir)
     client_aliases(os.path.join(cdir, 'nwn.ini'), user, cdir)
+    # The haks and TLK the server is given (--hak-dir, --tlk-dir), so client and server load the same.
+    links = {'hak': args.hak_dir, 'tlk': args.tlk_dir}
     for d in ['hak', 'tlk', 'patch', 'override', 'portraits', 'music', 'ambient', 'movies'] + \
             [os.path.basename(h) for h in glob.glob(os.path.join(user, '*.hak'))]:
-        src, dst = os.path.join(user, d), os.path.join(cdir, d)
+        src, dst = links.get(d) or os.path.join(user, d), os.path.join(cdir, d)
+        if os.path.islink(dst) and d in links:
+            os.remove(dst)
+        elif d in links and os.path.isdir(dst):
+            log(f'{dst} is a folder of its own, not a link to {src}: the client loads what is in it')
         if os.path.exists(src) and not os.path.lexists(dst):
-            os.symlink(src, dst)
+            os.symlink(os.path.realpath(src), dst)
     settings = {**CLIENT_SETTINGS, **(STILLS_SETTINGS if args.stills else OFFSCREEN_SETTINGS if args.vglrun else {})}
+    if args.local:
+        settings.update(LOCAL_SETTINGS)
+        settings[('server.net', 'port')] = str(args.port)
+        if not args.character:
+            # The client's own server starts at the character list: with no character of ours, a pregenerated one
+            # (the first is selected) is the cameraman.
+            settings[('game.character-generation', 'show-pregenerated')] = 'true'
     client_settings(os.path.join(user, 'settings.tml'), os.path.join(cdir, 'settings.tml'), settings)
-    if not os.path.exists(os.path.join(user, 'cdkey.ini')):
+    if not args.local and not args.cd_key and not os.path.exists(os.path.join(user, 'cdkey.ini')):
         log(f'no cdkey.ini in {user}: the client reads its CD key only from there ([NWN1] YourKey=...); without it '
-            'and without Steam or GOG, it stops at "Could not translate address"')
-    vault_character(cdir, args.character)
+            'and without Steam or GOG, it stops at "Could not translate address" (--cd-key FILE, or --local)')
+    if args.character:
+        vault_character(cdir, args.character)
     return cdir
 
 
@@ -1102,17 +1313,21 @@ def vault_character(cdir, character):
 
 def start_client(args, game, cdir, logfile):
     binary = os.path.join(game, 'bin', 'linux-x86', 'nwmain-linux')
-    env = dict(os.environ)
-    cmd = [binary, '-userdirectory', cdir, '+connect', f'127.0.0.1:{args.port}']
+    env = client_env(args, os.environ)
+    # --local: the client's own server plays the module (it is in the client's modules folder), and the client
+    # joins it by itself: no Docker, no CD key check, no character to pick.
+    cmd = [binary, '-userdirectory', cdir] + (['+TestNewModule', LOCAL_MODULE] if args.local else
+                                              ['+connect', f'127.0.0.1:{args.port}'])
     if args.stills:
         # Drawn on the CPU (Mesa's llvmpipe), with no sound device.
         env.update(LIBGL_ALWAYS_SOFTWARE='1', GALLIUM_DRIVER='llvmpipe', __GLX_VENDOR_LIBRARY_NAME='mesa',
-                   SDL_AUDIODRIVER='dummy')
+                   SDL_AUDIODRIVER='dummy', ALSOFT_DRIVERS='null')
     elif args.vglrun:
         cmd = vgl_command(args.vglrun) + cmd
         # The game's sound (OpenAL) into the director's own sink, or nowhere: never out of your speakers.
         env.update({'ALSOFT_DRIVERS': 'pulse', 'PULSE_SINK': SINK} if args.sink else {'ALSOFT_DRIVERS': 'null'})
-    return subprocess.Popen(cmd, cwd=os.path.dirname(binary), stdout=logfile, stderr=subprocess.STDOUT, env=env)
+    return subprocess.Popen(dies_with_us(cmd), cwd=os.path.dirname(binary), stdout=logfile, stderr=subprocess.STDOUT,
+                            env=env)
 
 
 # VirtualGL's vglrun where its package puts it, or its .deb unpacked in your home (README: Filming off screen).
@@ -1176,18 +1391,23 @@ FILM_SIZE = '1920x1080'
 
 
 def start_display(size):
-    """A virtual X display of its own for the client (stills, films off screen): sets DISPLAY, returns the server."""
+    """A virtual X display of its own for the client (stills, films off screen): sets DISPLAY, returns the server.
+    Numbers from 99 up, past any in use or left behind; one taken between the look and the start is passed over."""
     n = 99
-    while os.path.exists(f'/tmp/.X11-unix/X{n}') or os.path.exists(f'/tmp/.X{n}-lock'):
+    for _ in range(20):
+        while os.path.exists(f'/tmp/.X11-unix/X{n}') or os.path.exists(f'/tmp/.X{n}-lock'):
+            n += 1
+        xvfb = subprocess.Popen(dies_with_us(['Xvfb', f':{n}', '-screen', '0', size + 'x24', '-nolisten', 'tcp']),
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(50):
+            if xvfb.poll() is not None:
+                break
+            if os.path.exists(f'/tmp/.X11-unix/X{n}'):
+                os.environ['DISPLAY'] = f':{n}'
+                return xvfb
+            time.sleep(0.1)
+        stop_process(xvfb)
         n += 1
-    xvfb = subprocess.Popen(['Xvfb', f':{n}', '-screen', '0', size + 'x24', '-nolisten', 'tcp'],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for _ in range(50):
-        if os.path.exists(f'/tmp/.X11-unix/X{n}'):
-            os.environ['DISPLAY'] = f':{n}'
-            return xvfb
-        time.sleep(0.1)
-    xvfb.kill()
     die('the virtual display (Xvfb) did not start')
 
 
@@ -1335,7 +1555,7 @@ def record(path, size, sink=None, fps=30):
     cmd += encoder() + ['-pix_fmt', 'yuv420p', '-fps_mode', 'cfr', '-r', str(fps)]
     if monitor:
         cmd += ['-c:a', 'aac', '-b:a', '192k']
-    return subprocess.Popen(cmd + [path], stdin=subprocess.DEVNULL)
+    return subprocess.Popen(dies_with_us(cmd + [path]), stdin=subprocess.DEVNULL)
 
 
 def screen_locked():
@@ -1355,11 +1575,11 @@ def screen_locked():
 # ---------------------------------------------------------------- commands
 
 def find_game(arg):
-    for d in ([arg] if arg else GAME_DIRS):
+    for d in ([arg] if arg else ([os.environ['NWN_ROOT']] if os.environ.get('NWN_ROOT') else []) + GAME_DIRS):
         d = os.path.expanduser(d)
         if os.path.exists(os.path.join(d, 'bin', 'linux-x86', 'nwmain-linux')):
             return d
-    die('no NWN:EE install found; give it with --game')
+    die('no NWN:EE install found; give it with --game (or $NWN_ROOT)')
 
 
 def cmd_areas(args):
@@ -1495,7 +1715,7 @@ def remove_server_files(image, work):
 
 
 def check_tools(args):
-    tools = ['docker', 'nwn_erf', 'nwn_gff', 'nwn_script_comp', 'ffmpeg', 'xdotool']
+    tools = ([] if args.local else ['docker']) + ['nwn_erf', 'nwn_gff', 'nwn_script_comp', 'ffmpeg', 'xdotool']
     tools += ['Xvfb'] if args.stills or args.vglrun else ['xrandr']
     for tool in tools:
         if not shutil.which(tool):
@@ -1519,22 +1739,29 @@ def cmd_film(args):
     game = find_game(args.game)
     out = os.path.abspath(args.out or os.path.join('out', datetime.datetime.now().strftime('%Y%m%d-%H%M%S')))
     os.makedirs(out, exist_ok=True)
+    args.lock = machine_lock(args.lock_wait)   # held until the run ends
+    stop_on_signals(args.time_limit)
 
     # The module's copy (unpacked and packed: twice its size) on disk, not in /tmp, which is in memory on some systems.
     cache = os.path.expanduser('~/.cache/nwn-director')
     os.makedirs(cache, exist_ok=True)
+    remove_dead_runs(cache)
     work = tempfile.mkdtemp(prefix='work-', dir=cache)
+    # A client folder of this run's own unless one is given: nothing of an earlier run's (its settings, the module it
+    # played, its logs) or of another run's.
+    args.client_dir = args.client_dir or os.path.join(work, 'client')
     # The neverwinter.nim tools look for an NWN user folder; on a server or CI runner there may be
     # none where they look.
     user = os.path.expanduser(args.user_dir)
     os.environ.setdefault('NWN_HOME', user if os.path.isdir(user) else work)
-    clients, slog, xvfb, sink_module = [], None, None, None
+    clients, slog, xvfb, sink_module, cdir = [], None, None, None, None
     try:
         home = prepare(args, game, work)
-        log('starting the server')
-        start_server(args, home)
-        slog = ServerLog()
-        slog.wait_for(r'DIRECTOR: module loaded', 600)
+        if not args.local:
+            log('starting the server')
+            start_server(args, home)
+            slog = ServerLog()
+            slog.wait_for(r'DIRECTOR: module loaded', 600)
 
         if args.stills:
             xvfb = start_display(STILLS_SIZE)
@@ -1547,22 +1774,31 @@ def cmd_film(args):
                   ('' if args.sink else '; no sound: no sink of its own') + ')'
         else:
             how = ' (on your desktop: VirtualGL not found)'
-        log('starting the game client' + how)
+        log('starting the game client' + (', with its own server' if args.local else '') + how)
         cdir = prepare_client(args)
+        db = os.path.join(home, 'database', 'director.sqlite3')
+        if args.local:
+            os.makedirs(os.path.join(cdir, 'modules'), exist_ok=True)
+            shutil.move(os.path.join(home, 'modules', 'director.mod'),
+                        os.path.join(cdir, 'modules', LOCAL_MODULE + '.mod'))
+            if args.stills:
+                db = stills_db(os.path.join(cdir, 'database'))
 
         def launch():
-            if clients:
-                clients[-1].kill()
-                clients[-1].wait()
+            for client in clients:
+                stop_process(client)
             clients.append(start_client(args, game, cdir, open(os.path.join(out, 'client.log'), 'a')))
 
         launch()
         size = STILLS_SIZE if args.stills else FILM_SIZE if args.vglrun else screen_size()
         offscreen = bool(args.stills or args.vglrun)
+        if args.local:
+            slog = ServerLog(os.path.join(cdir, 'logs', 'nwclientLog1.txt'), clients[-1])
+        # (--local: no second try; its server, and its log, end with the client)
         log_in(slog, size, screenshot=os.path.join(out, 'no-cameraman.png') if offscreen else None,
-               raise_window=not offscreen, restart=launch)
+               raise_window=not offscreen, restart=None if args.local else launch)
         if args.stills:
-            take_stills(slog, out, os.path.join(home, 'database', 'director.sqlite3'), clients[-1])
+            take_stills(slog, out, db, clients[-1])
         else:
             # The longest shot: --seconds, or a flight's own length.
             longest = max([args.seconds] + [spec['keys'][-1]['t'] for kind, _, spec, _ in args.shot_specs
@@ -1572,13 +1808,16 @@ def cmd_film(args):
         for client in clients:
             # SIGKILL: on a normal quit the client crashes tearing down the cameraman's cutscene
             # invisibility effect and leaves a crash dialog on the desktop.
-            client.kill()
+            stop_process(client)
+        stop_process(xvfb)
         if slog:
             slog.close()
-        if xvfb:
-            xvfb.kill()
         stop_sink(sink_module)
-        if not args.keep_server:
+        if cdir:
+            save_client_logs(cdir, out)
+        if getattr(args, 'key_copy', None) and os.path.exists(args.key_copy):
+            os.remove(args.key_copy)
+        if not args.keep_server and not args.local:
             subprocess.run(['docker', 'rm', '-f', CONTAINER], capture_output=True)
             remove_server_files(args.image, work)
         shutil.rmtree(work, ignore_errors=True)
@@ -1611,6 +1850,27 @@ def shot_specs(args):
     return specs
 
 
+def add_machine_options(parser):
+    """Options for running a client on a machine others share (README: On a shared machine)."""
+    parser.add_argument('--cd-key', metavar='FILE',
+                        help='a CD key file (cdkey.ini or nwncdkey.ini) for the client, instead of your user '
+                             "folder's; copied into the client's folder for the run and removed after")
+    parser.add_argument('--lock-wait', type=float, default=3600, metavar='SECONDS',
+                        help='how long to wait for another game client on this machine to finish (3600; 0: fail '
+                             'at once)')
+    parser.add_argument('--time-limit', type=float, default=7200, metavar='SECONDS',
+                        help='stop the run after this long, killing its client and display (7200; 0: no limit)')
+
+
+def check_machine_options(args):
+    if args.cd_key:
+        if not os.path.isfile(args.cd_key):
+            die(f'no CD key file at {args.cd_key}')
+        args.game_key = key_file(args.cd_key)
+        if not args.game_key:
+            die(f'{args.cd_key} has no YourKey= or Key= line')
+
+
 def main():
     p = argparse.ArgumentParser(description='Film NWN:EE module areas: walkthroughs, spots, events and stills.')
     p.add_argument('--version', action='version', version='%(prog)s ' + __version__)
@@ -1636,7 +1896,10 @@ def main():
     f.add_argument('--fps', type=int, default=30,
                    help='frames a second the videos are recorded at, constant (30: smoother than 60 on a client that '
                         'draws 30 to 50)')
-    f.add_argument('--character', required=True, help="the cameraman's character (.bic)")
+    f.add_argument('--character', help="the cameraman's character (.bic); not needed with --local")
+    f.add_argument('--local', action='store_true',
+                   help="run the module on the client's own server (+TestNewModule) instead of Docker: no Docker, "
+                        'no CD key and no character needed (README: On a shared machine)')
     f.add_argument('--stills', type=int, default=0, metavar='N',
                    help='spots as N stills (one every 360/N degrees) and a contact sheet instead of a video, '
                         'drawn on the CPU in a virtual display: no GPU, and your desktop is left alone')
@@ -1659,19 +1922,23 @@ def main():
     f.add_argument('--user-dir', default=USER_DIR, help=f'your NWN user folder ({USER_DIR})')
     f.add_argument('--hak-dir', help='the haks the module needs (your user folder\'s hak)')
     f.add_argument('--tlk-dir', help='the custom TLK the module needs (your user folder\'s tlk)')
-    f.add_argument('--client-dir', default='~/.cache/nwn-director/client',
-                   help="the cameraman client's own user folder (~/.cache/nwn-director/client)")
+    f.add_argument('--client-dir',
+                   help="the cameraman client's own user folder, kept between runs (default: a fresh one each run, "
+                        'removed after)')
     f.add_argument('--port', type=int, default=5121, help='server port on 127.0.0.1 (5121)')
     f.add_argument('--image', default=SERVER_IMAGE, help=f'server Docker image ({SERVER_IMAGE})')
     f.add_argument('--keep-server', action='store_true', help='leave the server running afterwards')
     f.add_argument('--script-log', action='store_true',
                    help='log every script the server runs (with --keep-server: docker logs nwn-director)')
+    add_machine_options(f)
     f.set_defaults(func=cmd_film)
 
     import gui
     gui.add_commands(sub, USER_DIR, SERVER_IMAGE)
 
     args = p.parse_args()
+    if args.command in ('film', 'gui'):
+        check_machine_options(args)
     if args.command == 'gui':
         user = os.path.expanduser(args.user_dir)
         args.hak_dir = os.path.expanduser(args.hak_dir or os.path.join(user, 'hak'))
@@ -1682,7 +1949,9 @@ def main():
         user = os.path.expanduser(args.user_dir)
         args.hak_dir = os.path.expanduser(args.hak_dir or os.path.join(user, 'hak'))
         args.tlk_dir = os.path.expanduser(args.tlk_dir or os.path.join(user, 'tlk'))
-        if not os.path.exists(args.character):
+        if not args.character and not args.local:
+            die('--character is needed (or --local)')
+        if args.character and not os.path.exists(args.character):
             die(f'no character at {args.character}')
         if not 1 <= args.fps <= 60:
             die('--fps is 1 to 60')

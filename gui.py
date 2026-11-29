@@ -467,6 +467,9 @@ def gui_client(args, scale):
     for f in ('cdkey.ini', 'nwncdkey.ini', 'cryptographic_secret'):
         if os.path.exists(os.path.join(user, f)):
             shutil.copy2(os.path.join(user, f), os.path.join(cdir, f))
+    args.key_copy = d.put_key(args, cdir)
+    for f in d.STALE_CLIENT_DIRS:
+        shutil.rmtree(os.path.join(cdir, f), ignore_errors=True)
     # Left from an earlier run: the client writes window and key settings into these.
     for f in ('settings.tml', 'nwnplayer.ini', 'nwn.ini'):
         if os.path.exists(os.path.join(cdir, f)):
@@ -490,26 +493,16 @@ def gui_client(args, scale):
 def start_gui_client(args, game, cdir, logfile, connect):
     """The client, drawing on the CPU with no sound; connect: straight to the server, or else the main menu."""
     binary = os.path.join(game, 'bin', 'linux-x86', 'nwmain-linux')
-    env = dict(os.environ, LIBGL_ALWAYS_SOFTWARE='1', GALLIUM_DRIVER='llvmpipe', __GLX_VENDOR_LIBRARY_NAME='mesa',
-               SDL_AUDIODRIVER='dummy')
+    env = d.client_env(args, dict(os.environ, LIBGL_ALWAYS_SOFTWARE='1', GALLIUM_DRIVER='llvmpipe',
+                                  __GLX_VENDOR_LIBRARY_NAME='mesa', SDL_AUDIODRIVER='dummy', ALSOFT_DRIVERS='null'))
     cmd = [binary, '-userdirectory', cdir] + (['+connect', f'127.0.0.1:{args.port}'] if connect else [])
-    return subprocess.Popen(cmd, cwd=os.path.dirname(binary), stdout=logfile, stderr=subprocess.STDOUT, env=env)
+    return subprocess.Popen(d.dies_with_us(cmd), cwd=os.path.dirname(binary), stdout=logfile,
+                            stderr=subprocess.STDOUT, env=env)
 
 
 def start_display(screen):
     """A virtual X display of the screen's size: sets DISPLAY, returns the server."""
-    n = 99
-    while os.path.exists(f'/tmp/.X11-unix/X{n}') or os.path.exists(f'/tmp/.X{n}-lock'):
-        n += 1
-    xvfb = subprocess.Popen(['Xvfb', f':{n}', '-screen', '0', screen.size + 'x24', '-nolisten', 'tcp'],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for _ in range(50):
-        if os.path.exists(f'/tmp/.X11-unix/X{n}'):
-            os.environ['DISPLAY'] = f':{n}'
-            return xvfb
-        time.sleep(0.1)
-    xvfb.kill()
-    d.die('the virtual display (Xvfb) did not start')
+    return d.start_display(screen.size)
 
 
 def wait_drawn(screen, limit=120, in_game=False):
@@ -647,7 +640,7 @@ def run_scale(args, game, shots, runner_args, scale, out):
             # Killed, not quit: quitting from a server shows a dialog, and the next phase starts a fresh client.
             client.kill()
             client.wait()
-        xvfb.kill()
+        d.stop_process(xvfb)
         logfile.close()
     pictures = [os.path.join(out, f) for r in runner.manifest for f in r['files']]
     gui_sheet(pictures, os.path.join(out, 'sheet.png'))
@@ -716,7 +709,11 @@ def cmd_gui(args):
     os.makedirs(out, exist_ok=True)
     cache = os.path.expanduser('~/.cache/nwn-director')
     os.makedirs(cache, exist_ok=True)
+    args.lock = d.machine_lock(args.lock_wait)   # held until the run ends
+    d.stop_on_signals(args.time_limit)
+    d.remove_dead_runs(cache)
     work = tempfile.mkdtemp(prefix='gui-', dir=cache)
+    args.client_dir = args.client_dir or os.path.join(work, 'client')
     user = os.path.expanduser(args.user_dir)
     os.environ.setdefault('NWN_HOME', user if os.path.isdir(user) else work)
     slog = None
@@ -738,6 +735,9 @@ def cmd_gui(args):
             slog.close()
         subprocess.run(['docker', 'rm', '-f', d.CONTAINER], capture_output=True)
         d.remove_server_files(args.image, work)
+        d.save_client_logs(args.client_dir, out)
+        if getattr(args, 'key_copy', None) and os.path.exists(args.key_copy):
+            os.remove(args.key_copy)
         shutil.rmtree(work, ignore_errors=True)
     failed = sum(1 for r in runs.values() for s in r['shots'] if s['failed'])
     with open(os.path.join(out, 'manifest.json'), 'w', encoding='utf-8') as f:
@@ -790,13 +790,21 @@ def difference(a, b):
 
 
 def side_by_side(a, b, path):
-    """a | b | their difference (brightened), one picture."""
+    """a | b | their difference (four times as bright), one picture."""
     w, h = COMPARE_SIZE
-    # In RGB: a difference blend in YUV turns unchanged pixels green.
+    # In RGB: a difference blend in YUV turns unchanged pixels green. Brightened per channel: eq works on YUV, and on
+    # these planes left a whole picture's change of light (two exports' sun colours) all but black.
+    gain = 'clip(val*4,0,255)'
     graph = (f'[0:v]scale={w}:{h},format=gbrp,split[a][a2];[1:v]scale={w}:{h},format=gbrp,split[b][b2];'
-             f'[a2][b2]blend=all_mode=difference,eq=brightness=0.2:contrast=3[d];[a][b][d]hstack=inputs=3')
+             f"[a2][b2]blend=all_mode=difference,format=rgb24,lutrgb=r='{gain}':g='{gain}':b='{gain}'[d];"
+             f'[a][b][d]hstack=inputs=3')
     subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', a, '-i', b, '-filter_complex', graph, '-frames:v', '1',
                     path], check=False)
+
+
+def compared(name):
+    """A picture compare looks at: not a contact sheet (gui's sheet.png, a still shot's <name>-sheet.png)."""
+    return name.endswith('.png') and not name.endswith('sheet.png')
 
 
 def compare(dir_a, dir_b, out):
@@ -810,8 +818,8 @@ def compare(dir_a, dir_b, out):
     only += [s + '/' for s in sorted(in_a ^ in_b)]
     for scale in sorted(in_a & in_b) or ([''] if not in_a | in_b else []):
         a_dir, b_dir = os.path.join(dir_a, scale), os.path.join(dir_b, scale)
-        a = {f for f in os.listdir(a_dir) if f.endswith('.png') and f != 'sheet.png'} if os.path.isdir(a_dir) else set()
-        b = {f for f in os.listdir(b_dir) if f.endswith('.png') and f != 'sheet.png'} if os.path.isdir(b_dir) else set()
+        a = {f for f in os.listdir(a_dir) if compared(f)} if os.path.isdir(a_dir) else set()
+        b = {f for f in os.listdir(b_dir) if compared(f)} if os.path.isdir(b_dir) else set()
         only += [os.path.join(scale, f) for f in sorted(a ^ b)]
         for name in sorted(a & b):
             mean, changed = difference(pixels(os.path.join(a_dir, name)), pixels(os.path.join(b_dir, name)))
@@ -861,13 +869,17 @@ def add_commands(sub, user_dir, image):
     g.add_argument('--user-dir', default=user_dir, help=f'your NWN user folder ({user_dir})')
     g.add_argument('--hak-dir', help="where the haks are (your user folder's hak)")
     g.add_argument('--tlk-dir', help="where the TLK is (your user folder's tlk)")
-    g.add_argument('--client-dir', default='~/.cache/nwn-director/gui-client',
-                   help="the client's own user folder (~/.cache/nwn-director/gui-client)")
+    g.add_argument('--client-dir',
+                   help="the client's own user folder, kept between runs (default: a fresh one each run, removed "
+                        'after)')
     g.add_argument('--port', type=int, default=5121, help='server port on 127.0.0.1 (5121)')
     g.add_argument('--image', default=image, help=f'server Docker image ({image})')
+    d.add_machine_options(g)
     g.set_defaults(func=cmd_gui)
 
-    c = sub.add_parser('gui-compare', help='two gui runs side by side, with what changed and by how much')
+    c = sub.add_parser('compare', aliases=['gui-compare'],
+                       help='two runs side by side (stills of two modules at the same spots, or two gui runs), with '
+                            'what changed and by how much')
     c.add_argument('a', help='the first run (its out folder)')
     c.add_argument('b', help='the second run')
     c.add_argument('--out', help='folder for the side-by-sides and report.json (B/compare)')
