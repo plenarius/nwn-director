@@ -2,7 +2,7 @@
 
 Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor version may change options or output names.
 
-## Unreleased
+## 0.2.0
 
 - **On a shared machine** ([README](README.md#on-a-shared-machine)): `film --local` plays the module on the client's
   own server, so stills need no Docker, CD key or character; one game client at a time per machine (a lock, and a
