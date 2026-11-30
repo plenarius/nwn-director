@@ -523,6 +523,22 @@ void Dir_Pace(object o, int nPercent)
         ApplyEffectToObject(DURATION_TYPE_PERMANENT, TagEffect(SupernaturalEffect(EffectMovementSpeedDecrease(-nPercent)), "DIR_PACE"), o);
 }
 
+// The pace that takes oCarrier from where it is to vTo in fSecs (walking or running), as a movement speed effect.
+void Dir_PaceFor(object oCarrier, vector vTo, float fSecs, int bRun, float fWalk, float fRun)
+{
+    vector vAt = GetPosition(oCarrier);
+    float fV = sqrt((vTo.x - vAt.x) * (vTo.x - vAt.x) + (vTo.y - vAt.y) * (vTo.y - vAt.y)) / fSecs;
+    int nPct = FloatToInt((fV / (bRun ? fRun : fWalk) - 1.0) * 100.0 + 0.5);
+    Dir_Pace(oCarrier, nPct > 99 ? 99 : (nPct < -99 ? -99 : nPct));
+}
+
+// One frame of a crane: the camera snapped to where it is due, with its pivot.
+void Dir_CamFrame(object oCam, float fDir, float fDist, float fPitch, float fHeight)
+{
+    Dir_Cam(oCam, fDir, fDist, fPitch, CAMERA_TRANSITION_TYPE_SNAP);
+    SetCameraHeight(oCam, fHeight);
+}
+
 // A flight's camera move: one SetCameraFacing per key, at the transition speed director.py worked out, so the engine
 // eases it frame by frame (a move set again every tick stepped).
 void Dir_FlightCam(object oCam, json jCam)
@@ -535,6 +551,7 @@ void Dir_FlightCam(object oCam, json jCam)
 void Dir_FlightGo(object oCam, object oCarrier, object oArea, json jShot)
 {
     json jLegs = JsonObjectGet(jShot, "legs");
+    float fLegAt = 0.0;
     int i;
     for (i = 0; i < JsonGetLength(jLegs); i++)
     {
@@ -543,13 +560,19 @@ void Dir_FlightGo(object oCam, object oCarrier, object oArea, json jShot)
         if (fWait >= 0.0)
         {
             AssignCommand(oCarrier, ActionWait(fWait));
+            fLegAt += fWait;
             continue;
         }
         json jTo = JsonObjectGet(jLeg, "to");
         location lTo = Dir_Ground(oArea, JsonGetFloat(JsonArrayGet(jTo, 0)), JsonGetFloat(JsonArrayGet(jTo, 1)));
-        AssignCommand(oCarrier, ActionDoCommand(Dir_Pace(oCarrier, Dir_JsonInt(jLeg, "pct", 0))));
-        AssignCommand(oCarrier, ActionForceMoveToLocation(lTo, Dir_JsonInt(jLeg, "run", 0),
-            Dir_JsonFloat(jLeg, "secs", 2.0) * 3.0 + 5.0));
+        float fSecs = Dir_JsonFloat(jLeg, "secs", 2.0);
+        int bRun = Dir_JsonInt(jLeg, "run", 0);
+        AssignCommand(oCarrier, ActionForceMoveToLocation(lTo, bRun, fSecs * 3.0 + 5.0));
+        // The pace is worked out when the leg is due, from where the carrier really is: a carrier that lost time
+        // (a detour, a slope) makes it up instead of falling further behind leg after leg.
+        DelayCommand(fLegAt, Dir_PaceFor(oCarrier, GetPositionFromLocation(lTo), fSecs, bRun,
+            Dir_JsonFloat(jShot, "walk", 5.5), Dir_JsonFloat(jShot, "run", 11.0)));
+        fLegAt += fSecs;
     }
     json jCams = JsonObjectGet(jShot, "cams");
     for (i = 1; i < JsonGetLength(jCams); i++)
@@ -557,12 +580,23 @@ void Dir_FlightGo(object oCam, object oCarrier, object oArea, json jShot)
         json jCam = JsonArrayGet(jCams, i);
         DelayCommand(Dir_JsonFloat(jCam, "t", 0.0), Dir_FlightCam(oCam, jCam));
     }
+    // A crane, set frame by frame: direction, distance, pitch and pivot together.
+    json jFrames = JsonObjectGet(jShot, "frames");
+    for (i = 0; i < JsonGetLength(jFrames); i++)
+    {
+        json jF = JsonArrayGet(jFrames, i);
+        DelayCommand(Dir_JsonFloat(jF, "t", 0.0), Dir_CamFrame(oCam, Dir_JsonFloat(jF, "dir", 0.0),
+            Dir_JsonFloat(jF, "dist", 10.0), Dir_JsonFloat(jF, "pitch", 70.0), Dir_JsonFloat(jF, "h", 0.0)));
+    }
 }
 
 // End a shot: free the camera and go on to the next one.
 void Dir_Cut(object oCam, object oWalker, int nShot)
 {
-    Dir_Log("CUT");
+    vector vEnd = GetPosition(oWalker);
+    // Where the walker ended: a flight's carrier that didn't reach its last key shows here.
+    Dir_Log("CUT at " + FloatToString(vEnd.x, 0, 1) + "," + FloatToString(vEnd.y, 0, 1) + ","
+        + FloatToString(vEnd.z, 0, 1));
     AttachCamera(oCam, OBJECT_INVALID);
     SetCameraHeight(oCam, 0.0);
     Dir_Pace(oCam, 0);

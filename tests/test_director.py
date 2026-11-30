@@ -596,6 +596,7 @@ class Flights(unittest.TestCase):
             {**FLIGHT, 'ease': 20},                                # easing more than half the flight
             {**FLIGHT, 'nightfall': 40},                           # after the last key
             {**FLIGHT, 'name': 'no spaces'},
+            key(1, pivot=40),                                      # a key's pivot out of range
         ]
         for spec in bad:
             with self.subTest(spec=spec), self.assertRaises(SystemExit):
@@ -653,6 +654,32 @@ class Flights(unittest.TestCase):
         # the ramp's start costs time: its full speed is at least what the move needs without one
         flat = d.plan_flight(self.load({**FLIGHT, 'ramp': 0}))['cams']
         self.assertGreaterEqual(max(c['speed'] for c in cams), max(c['speed'] for c in flat[1:]))
+
+    def test_crane_is_set_every_frame(self):
+        # The pivot falls from 3 to 1 m between the second and third keys: a crane.
+        keys = [dict(k) for k in FLIGHT['keys']]
+        keys[2]['pivot'] = 1
+        shot = d.plan_flight(self.load({**FLIGHT, 'keys': keys}))
+        frames = shot['frames']
+        self.assertEqual(len(frames), round(15 / d.CRANE_STEP))
+        self.assertGreater(frames[0]['t'], 15)
+        self.assertAlmostEqual(frames[-1]['t'], 30)
+        self.assertAlmostEqual(frames[-1]['h'], 1)
+        self.assertAlmostEqual(frames[0]['h'], 3, places=2)
+        self.assertEqual((frames[-1]['dist'], frames[-1]['pitch']), (8, 76))
+        # eased: the first and last steps are smaller than one in the middle
+        mid = len(frames) // 2
+        step = lambda i: abs(frames[i]['dist'] - frames[i - 1]['dist'])
+        self.assertLess(step(1), step(mid))
+        self.assertLess(step(len(frames) - 1), step(mid))
+        # the engine makes no move of its own during the crane
+        self.assertFalse([c for c in shot['cams'] if c['t'] >= 15])
+        self.assertEqual(shot['pivot'], 3)
+
+    def test_no_crane_no_frames(self):
+        shot = d.plan_flight(self.load(FLIGHT))
+        self.assertEqual(shot['frames'], [])
+        self.assertEqual((shot['walk'], shot['run']), (d.FLIGHT_WALK, d.FLIGHT_RUN))
 
     def test_too_fast_or_too_far_dies(self):
         fast = {**FLIGHT, 'keys': [FLIGHT['keys'][0], {**FLIGHT['keys'][1], 't': 1}]}

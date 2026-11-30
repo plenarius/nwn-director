@@ -456,7 +456,9 @@ PITCH_RATE = 0.2
 DIST_RATE = 2.0
 # SetCameraLimits: the farthest the camera may be from what it follows.
 FLIGHT_MAX_DIST = 40.0
-FLIGHT_KEY_KEYS = {'t', 'at', 'height', 'distance', 'pitch', 'heading', 'lookAt'}
+# A crane's camera is set this often (seconds): twice a frame of the 30 a second recorded, so every frame has one.
+CRANE_STEP = 1 / 60
+FLIGHT_KEY_KEYS = {'t', 'at', 'height', 'distance', 'pitch', 'heading', 'lookAt', 'pivot'}
 FLIGHT_KEYS = {'area', 'name', 'keys', 'pivot', 'ease', 'step', 'nightfall', 'looks', 'ramp'}
 # How many rising speeds a camera move starts with (plan_flight).
 RAMP_STEPS = 3
@@ -513,6 +515,8 @@ def load_flight(path):
             die(f'{where_}: "heading" is degrees, 0 east, 90 north')
         if 'lookAt' in k and not _point(k['lookAt']):
             die(f'{where_}: "lookAt" is [x, y] in metres')
+        if 'pivot' in k and (not _number(k['pivot']) or not 0 <= k['pivot'] <= 30):
+            die(f'{where_}: "pivot" is metres over the carrier, 0 to 30')
     if keys[0]['t'] != 0:
         die(f'--flight {path}: the first key is at "t": 0')
     for name, lo, hi in (('pivot', 0.0, 30.0), ('ease', 0.0, None), ('step', 0.5, 30.0), ('ramp', 0.0, 10.0)):
@@ -691,6 +695,18 @@ def plan_flight(spec, git=None):
             legs.append({'to': [round(c, 2) for c in there], 'run': int(run), 'pct': pct, 'secs': round(dt, 2)})
         here, t = there, t + dt
 
+    def pivot_at(t):
+        # A key's own pivot, else the one before it (else the flight's); between two that differ it eases (smoothstep).
+        pv = [(float(k['t']), float(k.get('pivot', pivot))) for k in keys]
+        for i in range(1, len(pv)):
+            if 'pivot' not in keys[i]:
+                pv[i] = (pv[i][0], pv[i - 1][1])
+        for (ta, ha), (tb, hb) in zip(pv, pv[1:]):
+            if ta <= t <= tb:
+                u = (t - ta) / (tb - ta)
+                return ha + (hb - ha) * u * u * (3 - 2 * u)
+        return pv[-1][1]
+
     def camera(k):
         p = flight_position(keys, k['t'])
         if 'lookAt' in k:
@@ -702,7 +718,8 @@ def plan_flight(spec, git=None):
                 flight_position(keys, total - 0.5)
             heading = math.degrees(math.atan2(q[1] - p[1], q[0] - p[0])) % 360 if k['t'] < total else \
                 math.degrees(math.atan2(p[1] - q[1], p[0] - q[0])) % 360
-        dist = k['distance'] if 'distance' in k else (k['height'] - pivot) / math.cos(math.radians(k['pitch']))
+        dist = k['distance'] if 'distance' in k else \
+            (k['height'] - pivot_at(k['t'])) / math.cos(math.radians(k['pitch']))
         if not 1.0 <= dist <= FLIGHT_MAX_DIST:
             die(f'flight {name}: key at {k["t"]} s puts the camera {dist:.1f} m from the carrier (1 to '
                 f'{FLIGHT_MAX_DIST:.0f}): lower its height, raise its pitch or the pivot')
@@ -710,8 +727,25 @@ def plan_flight(spec, git=None):
 
     cams = [dict(zip(('dir', 'dist', 'pitch'), camera(keys[0])), t=0.0, speed=0)]
     prev = cams[0]
+    frames = []
     for a, b in zip(keys, keys[1:]):
         heading, dist, pitch = camera(b)
+        if abs(pivot_at(a['t']) - pivot_at(b['t'])) > 1e-6:
+            # A crane (the pivot changes): the engine's transitions would each arrive on their own time and stop dead,
+            # so the camera is set every frame instead, direction, distance, pitch and pivot together, eased in and out
+            # (as Gestalt's GestaltCameraCraneSmooth does).
+            d0, r0, p0 = prev['dir'], prev['dist'], prev['pitch']
+            turn = _turns(d0, heading)
+            n = max(1, round((b['t'] - a['t']) / CRANE_STEP))
+            for i in range(1, n + 1):
+                u = i / n
+                e = u * u * (3 - 2 * u)
+                t = a['t'] + (b['t'] - a['t']) * u
+                frames.append({'t': round(t, 3), 'dir': round((d0 + turn * e) % 360, 2),
+                               'dist': round(r0 + (dist - r0) * e, 3), 'pitch': round(p0 + (pitch - p0) * e, 2),
+                               'h': round(pivot_at(t), 3)})
+            prev = {'dir': heading, 'dist': dist, 'pitch': pitch}
+            continue
         span = b['t'] - a['t']
         # A transition starts at full speed, which showed as a lurch at each key: the move starts in RAMP_STEPS steps
         # of rising speed over its first `ramp` seconds (each a new SetCameraFacing to the same target), and its full
@@ -728,7 +762,7 @@ def plan_flight(spec, git=None):
             cams.append({'t': float(a['t']), **target, 'speed': speed})
         prev = cams[-1]
     shot = {'name': name, 'area': spec['area'], 'kind': 'flight', 'at': [round(c, 2) for c in start],
-            'seconds': total, 'pivot': pivot, 'legs': legs, 'cams': cams,
+            'seconds': total, 'pivot': round(pivot_at(0.0), 2), 'walk': FLIGHT_WALK, 'run': FLIGHT_RUN, 'legs': legs, 'cams': cams, 'frames': frames,
             'encounters': encounters(git, start) if git else []}
     if 'nightfall' in spec:
         shot['nightfall'] = float(spec['nightfall'])
