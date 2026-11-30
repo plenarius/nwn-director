@@ -2,6 +2,13 @@
 
 Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor version may change options or output names.
 
+## Unreleased
+
+- **`film --windows`: the Windows client under Wine** ([README](README.md#the-windows-client)), for bugs only players
+  on Windows see. Its Wine folder is made on first use and kept (`~/.cache/nwn-director/wine`).
+- **A client's crash reports** are copied into the out folder (`crashreport/`), as its logs are.
+- **Tests:** the lock tests no longer fail while a game client runs on the machine.
+
 ## 0.2.0
 
 - **On a shared machine** ([README](README.md#on-a-shared-machine)): `film --local` plays the module on the client's

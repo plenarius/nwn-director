@@ -710,6 +710,10 @@ class SharedMachine(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir)
+        # The lock also waits for game clients already running on the machine; none in these tests.
+        clients = mock.patch.object(d, 'other_clients', return_value=[])
+        clients.start()
+        self.addCleanup(clients.stop)
 
     def test_lock_busy_fails_without_waiting(self):
         path = os.path.join(self.dir, 'lock')
@@ -753,6 +757,41 @@ class SharedMachine(unittest.TestCase):
         shutil.copy(src, other)
         self.assertEqual(d.put_key(types.SimpleNamespace(cd_key=other), cdir), os.path.join(cdir, 'cdkey.ini'))
         self.assertIsNone(d.put_key(types.SimpleNamespace(cd_key=None), cdir))
+
+    def test_windows_client_runs_under_wine_with_windows_paths(self):
+        game = os.path.join(self.dir, 'game')
+        for b in (d.client_binary(game), d.client_binary(game, True)):
+            os.makedirs(os.path.dirname(b))
+            open(b, 'w').close()
+        self.assertEqual(d.find_game(game, True), game)
+        args = types.SimpleNamespace(windows=True, local=True, stills=0, vglrun=None, port=5121)
+        winepath = subprocess.CompletedProcess([], 0, stdout='Z:\\c\\client\n')
+        with mock.patch.object(d.subprocess, 'Popen') as popen, \
+                mock.patch.object(d.subprocess, 'run', return_value=winepath), \
+                mock.patch.object(d, 'wine_prefix', return_value='/w'):
+            d.start_client(args, game, '/c/client', None)
+        cmd, env = popen.call_args[0][0], popen.call_args[1]['env']
+        self.assertTrue(cmd[cmd.index(d.client_binary(game, True)) - 1].endswith('wine'))
+        self.assertEqual(cmd[cmd.index('-userdirectory') + 1], 'Z:\\c\\client')
+        self.assertEqual(env['WINEPREFIX'], '/w')
+
+    def test_linux_client_unchanged(self):
+        args = types.SimpleNamespace(local=True, stills=0, vglrun=None, port=5121)
+        with mock.patch.object(d.subprocess, 'Popen') as popen:
+            d.start_client(args, '/g', '/c', None)
+        cmd = popen.call_args[0][0]
+        self.assertIn(d.client_binary('/g'), cmd)
+        self.assertEqual(cmd[cmd.index('-userdirectory') + 1], '/c')
+        self.assertNotIn('WINEPREFIX', popen.call_args[1]['env'])
+
+    def test_crash_reports_saved_with_logs(self):
+        cdir, out = os.path.join(self.dir, 'c'), os.path.join(self.dir, 'o')
+        for sub, name in (('logs', 'nwclientLog1.txt'), ('crashreport', 'nwmain-crash-1.nwcrash.txt')):
+            os.makedirs(os.path.join(cdir, sub))
+            open(os.path.join(cdir, sub, name), 'w').close()
+        d.save_client_logs(cdir, out)
+        self.assertTrue(os.path.exists(os.path.join(out, 'logs', 'nwclientLog1.txt')))
+        self.assertTrue(os.path.exists(os.path.join(out, 'crashreport', 'nwmain-crash-1.nwcrash.txt')))
 
     def test_client_env_key(self):
         env = d.client_env(types.SimpleNamespace(game_key='K'), {'A': '1'})

@@ -143,6 +143,7 @@ Options (`./director.py film --help` for all of them):
 | `--hak-dir DIR`, `--tlk-dir DIR` | the module's haks and TLK, if they aren't in your user folder |
 | `--client-dir DIR` | the cameraman client's own user folder, kept between runs (default: a fresh one each run, removed after) |
 | `--local` | run the module on the client's own server instead of Docker: no Docker, CD key or character ([On a shared machine](#on-a-shared-machine)) |
+| `--windows` | the game's Windows client under Wine instead of the Linux one ([The Windows client](#the-windows-client)) |
 | `--cd-key FILE` | a CD key file for the client instead of your user folder's, removed from the client's folder after |
 | `--lock-wait N` | seconds to wait for another game client on the machine to finish (default 3600; 0: fail at once) |
 | `--time-limit N` | stop the run after N seconds, killing its client and display (default 7200; 0: none) |
@@ -441,6 +442,8 @@ NWN_ROOT=/path/to/game ./director.py film mymodule.mod --local --stills 4 \
 - **A time limit** (`--time-limit`, 2 hours by default): the run stops, as it does on Ctrl-C or SIGTERM, killing its
   client (outright: it ignores SIGTERM) and its virtual display. If nwn-director itself is killed, they go with it
   (`setpriv --pdeathsig`, util-linux), and the next run removes the work folder it left (`~/.cache/nwn-director`).
+- **A client that crashes** leaves its crash report (`*.nwcrash.txt`) in the out folder's `crashreport`, with its
+  logs in `logs`.
 - **A client folder of its own each run**, made afresh and removed after: no settings, module, logs or key of an
   earlier run, or of another person's. `--client-dir` keeps one between runs, still without an earlier run's module
   and logs.
@@ -450,6 +453,23 @@ NWN_ROOT=/path/to/game ./director.py film mymodule.mod --local --stills 4 \
 - **Comparing two modules** (an area before and after a change): the same `--spot`s with `--stills` on each, then
   `compare A B` writes, for each still the two have, a score and a side-by-side `A | B | difference` (as for
   [GUI shots](#gui-shots)), most changed first in `report.json`.
+
+## The Windows client
+
+`--windows` films with the game's Windows client (`bin/win32/nwmain.exe` of the same install) under
+[Wine](https://www.winehq.org) instead of the Linux one: for a bug that only players on Windows see, such as a crash
+in the Windows build.
+
+```sh
+./director.py film mymodule.mod --local --windows --spot myarea@40,60/90
+```
+
+- **Needs** Wine 9 or later (`wine`, `wineboot`, `winepath`, `wineserver`). A Steam install of the game has both
+  clients; with GOG or Beamdog, give the install that has `bin/win32` with `--game`.
+- **The Wine folder** is `~/.cache/nwn-director/wine`, made on the first run (about 10 seconds) and kept for the next.
+  Delete it to start clean.
+- **Everything else is the same:** `--local`, stills, videos off screen with VirtualGL, the lock (it counts Windows
+  clients too), and the client's logs in the out folder.
 
 ## Known limits
 
