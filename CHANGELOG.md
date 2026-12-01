@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **`film --master`**: each shot recorded losslessly (on the GPU when there is one: 4:4:4, uncompressed sound), then
+  made into a ProRes 422 HQ `.mov` to edit and a high-quality `.mp4` to watch, after the last shot so the encoding
+  doesn't take the CPU from a shot being recorded. The usual recording is H.264 at about 15 Mbit/s, 4:2:0.
 - **Cranes in flights**: a key's own `pivot` ([README: Flights](README.md#flights)). Between two keys whose pivots
   differ, the camera is set every frame (direction, distance, pitch and pivot, eased), so it can come down from an
   aerial into a close-up without the judder of stepped pivots or the jump of engine transitions that finish early.
