@@ -109,6 +109,10 @@ class SpotShot(unittest.TestCase):
         self.assertEqual(shot['event'], 'dir_ev0')
         self.assertNotIn('facing', shot)
 
+    def test_scene(self):
+        shot = d.spot_shot('fort', {}, 'Inn_Door', event='intro', scene=True)
+        self.assertEqual((shot['kind'], shot['name'], shot['event']), ('scene', 'fort-inn_door-scene', 'intro'))
+
 
 class AreaByName(unittest.TestCase):
     areas = {'fort': '/x/fort', 'lake': '/x/lake'}
@@ -406,7 +410,7 @@ class ServerLogLines(unittest.TestCase):
 
 class ShotSpecs(unittest.TestCase):
     def args(self, **kw):
-        base = dict(areas=None, spot=[], event=[], flight=[], stills=0)
+        base = dict(areas=None, spot=[], event=[], scene=[], flight=[], stills=0)
         return types.SimpleNamespace(**{**base, **kw})
 
     def test_order_and_parts(self):
@@ -414,9 +418,13 @@ class ShotSpecs(unittest.TestCase):
         self.assertEqual(specs, [('walk', 'a', None, None), ('walk', 'b', None, None), ('spot', 'c', '1,2/90', None),
                                  ('spot', 'e', 'door', 'SpeakString("hi");')])
 
+    def test_scenes(self):
+        self.assertEqual(d.shot_specs(self.args(scene=['meadow@sa_wake=sao_film'])),
+                         [('scene', 'meadow', 'sa_wake', 'sao_film')])
+
     def test_bad_input_dies(self):
-        for kw in (dict(), dict(spot=['nowhere']), dict(event=['a@b']), dict(spot=['a@b'], stills=-1),
-                   dict(areas='a', stills=4)):
+        for kw in (dict(), dict(spot=['nowhere']), dict(event=['a@b']), dict(scene=['a@b']),
+                   dict(spot=['a@b'], stills=-1), dict(areas='a', stills=4), dict(scene=['a@b=x'], stills=4)):
             with self.subTest(kw=kw), self.assertRaises(SystemExit):
                 d.shot_specs(self.args(**kw))
 
@@ -721,7 +729,7 @@ class Flights(unittest.TestCase):
     def test_shot_specs_take_flights(self):
         path = flight_file(FLIGHT)
         try:
-            args = types.SimpleNamespace(areas=None, spot=[], event=[], flight=[path], stills=0)
+            args = types.SimpleNamespace(areas=None, spot=[], event=[], scene=[], flight=[path], stills=0)
             (spec,) = d.shot_specs(args)
             self.assertEqual(spec[:2], ('flight', 'vale'))
             with self.assertRaises(SystemExit):

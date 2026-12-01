@@ -2,7 +2,8 @@
 """nwn-director: film the areas of a Neverwinter Nights: Enhanced Edition module.
 
     director.py film MODULE.mod [--areas AREA[,AREA...]] [--spot AREA@X,Y[/FACING]|AREA@TAG ...]
-                                [--event AREA@X,Y=CODE|AREA@TAG=CODE ...] [--flight FILE ...] [--stills N]
+                                [--event AREA@X,Y=CODE|AREA@TAG=CODE ...] [--scene AREA@X,Y=CODE|AREA@TAG=CODE ...]
+                                [--flight FILE ...] [--stills N]
                                 [--look LOOK[,LOOK...]]
                                 --character CHAR.bic [options]
     director.py areas MODULE.mod
@@ -471,7 +472,7 @@ def walk_shot(area, git):
     return {'name': area, 'area': area, 'kind': 'walk', 'stops': route(git), 'encounters': encounters(git)}
 
 
-def spot_shot(area, git, where_, event=None):
+def spot_shot(area, git, where_, event=None, scene=False):
     """A shot circling one place in an area: where_ is "X,Y" or an object's tag, with "/FACING"
     after it to start the circle looking that way (degrees, 0 east, 90 north). An event (a script
     name, or NWScript statements) runs a few seconds in."""
@@ -491,7 +492,9 @@ def spot_shot(area, git, where_, event=None):
     shot['encounters'] = encounters(git, near)
     if event:
         shot['event'] = event
-        shot['name'] += '-event'
+        shot['name'] += '-scene' if scene else '-event'
+    if scene:
+        shot['kind'] = 'scene'
     return shot
 
 
@@ -1112,7 +1115,7 @@ def prepare(args, game, work):
             if 'nightfall' in shot:
                 shot['hour'], shot['runInto'] = flight_clock(shot.pop('nightfall'), look_hours(ifo))
         else:
-            shot = walk_shot(area, git) if kind == 'walk' else spot_shot(area, git, where_, event)
+            shot = walk_shot(area, git) if kind == 'walk' else spot_shot(area, git, where_, event, kind == 'scene')
         if kind == 'walk' and len(shot['stops']) < 2:
             log(f'{area} has no exits to walk between; it will be skipped')
         for s in shots_in_looks(shot, own.get(id(where_), looks), args.look_table, look_hours(ifo), consts, copies):
@@ -2004,15 +2007,21 @@ def shot_specs(args):
         if not sep or not sep2 or not area or not where_ or not code.strip():
             die(f'--event {event}: expected AREA@X,Y=CODE or AREA@TAG=CODE')
         specs.append(('spot', area.strip(), where_.strip(), code.strip()))
+    for scene in args.scene:
+        place, sep, code = scene.partition('=')
+        area, sep2, where_ = place.partition('@')
+        if not sep or not sep2 or not area or not where_ or not code.strip():
+            die(f'--scene {scene}: expected AREA@X,Y=CODE or AREA@TAG=CODE')
+        specs.append(('scene', area.strip(), where_.strip(), code.strip()))
     for path in args.flight:
         spec = load_flight(path)
         specs.append(('flight', spec['area'].strip(), spec, None))
     if not specs:
-        die('nothing to film: give --areas, --spot, --event or --flight')
+        die('nothing to film: give --areas, --spot, --event, --scene or --flight')
     if args.stills < 0:
         die('--stills needs a number of stills')
-    if args.stills and (args.areas or args.event or args.flight):
-        die('--stills takes spots only (--spot), not --areas, --event or --flight')
+    if args.stills and (args.areas or args.event or args.scene or args.flight):
+        die('--stills takes spots only (--spot), not --areas, --event, --scene or --flight')
     return specs
 
 
@@ -2056,6 +2065,10 @@ def main():
                    help='a spot where CODE runs a few seconds in: a script of the module, or NWScript '
                         'statements (checked before filming), with OBJECT_SELF the tagged object (or the '
                         'invisible walker at the point) (repeatable)')
+    f.add_argument('--scene', action='append', default=[], metavar='AREA@X,Y=CODE|AREA@TAG=CODE',
+                   help='film a cutscene as a player sees it: the cameraman, visible and with its own camera, '
+                        'stands at the place and CODE (a script of the module, or NWScript statements) runs on it '
+                        'at the roll; the module moves the camera, for --seconds (repeatable)')
     f.add_argument('--flight', action='append', default=[], metavar='FILE',
                    help='a camera flight: keyframes (where, how high, which way, pitch) in a JSON file, flown smoothly '
                         'in its own time (README: Flights) (repeatable)')

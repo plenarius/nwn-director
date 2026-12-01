@@ -15,6 +15,9 @@
 //         with an "event", that runs DIRECTOR_EVENT_DELAY seconds in, so the clip shows before
 //         and after; with a "facing", the circle starts looking that way (as a player standing
 //         there faced, from a bug report)
+//   scene the cameraman, visible and out of cutscene mode, stands at a place (as a spot) and its
+//         "event" runs on it at the roll: the module's own scripts (a cutscene) move the player and
+//         the camera, and nwn-director only records, for the shot's seconds
 //
 // Module variables (set by director.py):
 //   DIRECTOR_ONLOAD  string  the module's own OnModuleLoad script
@@ -428,7 +431,7 @@ void Dir_Set(object oArea, json jShot, location lAt)
         o = GetNextObjectInArea(oArea);
     }
     if (JsonGetType(jLook) == JSON_TYPE_OBJECT)
-        Dir_Look(oArea, jLook, lAt, Dir_ShotString(jShot, "kind") != "spot");
+        Dir_Look(oArea, jLook, lAt, Dir_ShotString(jShot, "kind") == "walk" || Dir_ShotString(jShot, "kind") == "flight");
 }
 
 // The invisible walker the camera follows. Made from the stock commoner blueprint with every
@@ -475,6 +478,21 @@ void Dir_Hide(object oCam)
     SetCutsceneMode(oCam, TRUE);
 }
 
+// A scene films the player as players see them: the cameraman's hiding comes off, the camera is theirs.
+void Dir_Unhide(object oCam)
+{
+    effect e = GetFirstEffect(oCam);
+    while (GetIsEffectValid(e))
+    {
+        if (GetEffectSubType(e) == SUBTYPE_SUPERNATURAL && GetEffectDurationType(e) == DURATION_TYPE_PERMANENT)
+            RemoveEffect(oCam, e);
+        e = GetNextEffect(oCam);
+    }
+    SetCutsceneMode(oCam, FALSE);
+    SetCameraFlags(oCam, 0);
+    SetCameraLimits(oCam);
+}
+
 // Keep the cameraman near the walker (AttachCamera needs it perceived). A move to a location, not
 // to the walker: moving to or following an object makes it the action target, and the client rings it.
 void Dir_Keep(object oCam, object oWalker)
@@ -501,7 +519,8 @@ void Dir_Event(object oWalker, object oArea, json jShot)
     string sScript = Dir_ShotString(jShot, "event");
     object oSelf = oWalker;
     string sTag = Dir_ShotString(jShot, "tag");
-    if (sTag != "")
+    // A scene's event runs on the cameraman (passed in as oWalker): it is the player the scene is about.
+    if (sTag != "" && Dir_ShotString(jShot, "kind") != "scene")
         oSelf = Dir_Tagged(oArea, sTag);
     ExecuteScript(sScript, oSelf);
     Dir_Log("event ran " + sScript);
@@ -623,6 +642,12 @@ void Dir_Cut(object oCam, object oWalker, int nShot)
         + FloatToString(vEnd.z, 0, 1));
     AttachCamera(oCam, OBJECT_INVALID);
     SetCameraHeight(oCam, 0.0);
+    if (Dir_ShotString(Dir_Shot(nShot), "kind") == "scene")
+    {
+        AssignCommand(oCam, ClearAllActions(TRUE));
+        SetCommandable(TRUE, oCam);
+        Dir_Hide(oCam);
+    }
     Dir_Pace(oCam, 0);
     Dir_Unlook(GetArea(oWalker));
     DestroyObject(oWalker, 1.0);
@@ -646,6 +671,14 @@ void Dir_Track(object oCam, object oWalker, int nShot, int bWalk, float fElapsed
     // A flight lasts its own time (its last key and a second to settle), and its camera moves are already scheduled.
     if (bFlight)
         fSeconds = Dir_JsonFloat(Dir_Shot(nShot), "seconds", fSeconds) + 1.0;
+    else if (Dir_ShotString(Dir_Shot(nShot), "kind") == "scene")
+    {
+        if (fElapsed >= fSeconds)
+            Dir_Cut(oCam, oWalker, nShot);
+        else
+            DelayCommand(DIRECTOR_TICK, Dir_Track(oCam, oWalker, nShot, bWalk, fElapsed + DIRECTOR_TICK));
+        return;
+    }
     else if (bWalk)
         Dir_Cam(oCam, GetFacing(oWalker), DIRECTOR_WALK_DIST, DIRECTOR_WALK_PITCH, CAMERA_TRANSITION_TYPE_SLOW);
     else
@@ -745,6 +778,13 @@ void Dir_Roll(object oCam, object oWalker, object oArea, int nShot)
     // it in place, and director.py waits for that.
     if (!bWalk && GetLocalInt(GetModule(), "DIRECTOR_STILLS") > 0)
         BlackScreen(oCam);
+    if (Dir_ShotString(jShot, "kind") == "scene")
+    {
+        Dir_Unhide(oCam);
+        DelayCommand(0.5, Dir_Event(oCam, oArea, jShot));
+        DelayCommand(0.5, Dir_Action(oCam, oWalker, nShot, FALSE, Dir_ShotString(jShot, "name")));
+        return;
+    }
     SetCameraLimits(oCam, 1.0, 89.0, 1.0, 40.0);
     // A flight's camera passes over hills and trees on its planned path: collision would pull it in, in jumps.
     SetCameraFlags(oCam, (bFlight ? CAMERA_FLAG_DISABLE_COLLISION : CAMERA_FLAG_ENABLE_COLLISION)
