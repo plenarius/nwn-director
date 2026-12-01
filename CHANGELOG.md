@@ -4,6 +4,10 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **The client's log file is closed** when a run ends; a client started again (a refused login) left its first one open.
+- **Tests:** `film` and `gui` run end to end with the client, server, display and sound swapped for stand-ins, failing
+  partway, to check their cleanup: the CD key copy removed, everything started stopped, the work folder gone.
+
 - **`film --master`**: each shot recorded losslessly (on the GPU when there is one: 4:4:4, uncompressed sound), then
   made into a ProRes 422 HQ `.mov` to edit and a high-quality `.mp4` to watch, after the last shot so the encoding
   doesn't take the CPU from a shot being recorded. The usual recording is H.264 at about 15 Mbit/s, 4:2:0.

@@ -2,6 +2,7 @@
 
     python3 -m unittest discover tests
 """
+import glob
 import json
 import math
 import os
@@ -967,3 +968,85 @@ class ReviewFixes(unittest.TestCase):
             d.cleanup(lambda: done.append(1), boom, lambda: done.append(2))
         self.assertEqual(done, [1, 'logged', 2])
         self.assertEqual(signal.getsignal(signal.SIGINT), before)
+
+
+class FilmCleanup(unittest.TestCase):
+    """cmd_film's cleanup, with the client, server, display and sound swapped for stand-ins: whatever fails, the key
+    copy goes, everything started is stopped and the work folder is removed."""
+
+    def run_film(self, fail_in='film', local=False, logs_fail=False):
+        t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, t, True)
+        calls = {'stopped': [], 'sink': [], 'docker': []}
+        args = types.SimpleNamespace(
+            stills=0, desktop=False, vglrun=None, game=None, windows=False, out=os.path.join(t, 'out'),
+            lock_wait=0, time_limit=0, image='img', local=local, client_dir=None, user_dir=os.path.join(t, 'user'),
+            keep_server=False, seconds=5, shot_specs=[], fps=30, master=False, cd_key=None)
+
+        def prepare(a, game, work):
+            os.makedirs(os.path.join(work, 'home', 'modules'))
+            open(os.path.join(work, 'home', 'modules', 'director.mod'), 'w').close()
+            return os.path.join(work, 'home')
+
+        def prepare_client(a):
+            os.makedirs(a.client_dir)
+            a.key_copy = os.path.join(a.client_dir, 'cdkey.ini')
+            open(a.key_copy, 'w').close()
+            return a.client_dir
+
+        def film(*a, **k):
+            if fail_in == 'film':
+                raise OSError('the recorder died')
+
+        def run(cmd, **k):
+            if cmd[:2] == ['docker', 'rm']:
+                calls['docker'].append(cmd)
+            return mock.Mock(returncode=0, stdout='')
+
+        def save_logs(cdir, out):
+            if logs_fail:
+                raise OSError('disk full')
+
+        client, xvfb = object(), object()
+        patches = {
+            'find_vglrun': lambda v: 'vglrun', 'check_tools': lambda a: None, 'find_game': lambda g, w=False: t,
+            'machine_lock': lambda w: None, 'stop_on_signals': lambda l: None, 'prepare': prepare,
+            'start_server': lambda a, h: None, 'ServerLog': lambda *a: mock.Mock(),
+            'start_display': lambda size: xvfb, 'start_sink': lambda: 'module-7',
+            'stop_sink': lambda m: calls['sink'].append(m), 'prepare_client': prepare_client,
+            'start_client': lambda *a: client, 'log_in': lambda *a, **k: None, 'film_video': film,
+            'stop_process': lambda p: calls['stopped'].append(p), 'save_client_logs': save_logs,
+            'remove_server_files': lambda image, work: None, 'log': lambda m: None,
+        }
+        with mock.patch.dict(os.environ, {'HOME': t}), mock.patch.object(d.subprocess, 'run', run), \
+                mock.patch.multiple(d, **patches):
+            try:
+                d.cmd_film(args)
+                failed = None
+            except Exception as e:
+                failed = e
+        work = glob.glob(os.path.join(t, '.cache', 'nwn-director', 'work-*'))
+        return args, calls, failed, work, (client, xvfb)
+
+    def test_a_failure_mid_shot_still_cleans_up(self):
+        args, calls, failed, work, (client, xvfb) = self.run_film()
+        self.assertIsInstance(failed, OSError)                       # the failure still reaches the user
+        self.assertFalse(os.path.exists(args.key_copy))
+        self.assertIn(client, calls['stopped'])
+        self.assertIn(xvfb, calls['stopped'])
+        self.assertEqual(calls['sink'], ['module-7'])
+        self.assertTrue(calls['docker'])
+        self.assertEqual(work, [])
+
+    def test_a_failing_step_doesnt_stop_the_rest(self):
+        args, calls, failed, work, _ = self.run_film(fail_in=None, logs_fail=True)
+        self.assertIsNone(failed)
+        self.assertFalse(os.path.exists(args.key_copy))
+        self.assertTrue(calls['docker'])                               # after the logs, in the order
+        self.assertEqual(work, [])
+
+    def test_a_local_run_leaves_docker_alone(self):
+        _, calls, failed, work, _ = self.run_film(local=True)
+        self.assertIsInstance(failed, OSError)
+        self.assertEqual(calls['docker'], [])
+        self.assertEqual(work, [])
