@@ -1661,10 +1661,11 @@ def raise_client():
 
 
 def park_pointer(size):
-    """The pointer to the middle of the screen: left at an edge (where the Play click or the desktop put it), it turns
-    the camera round and round as soon as a scene hands the player their camera back."""
+    """The pointer to the top middle of the screen: left at an edge (where the Play click or the desktop put it), it
+    turns the camera round and round as soon as a scene hands the player their camera back; in the middle, it hovers
+    whoever stands there and the client labels them."""
     w, h = (int(n) for n in size.split('x'))
-    subprocess.run(['xdotool', 'mousemove', str(w // 2), str(h // 2)], capture_output=True, timeout=10)
+    subprocess.run(['xdotool', 'mousemove', str(w // 2), str(h // 10)], capture_output=True, timeout=10)
 
 
 def screen_size():
