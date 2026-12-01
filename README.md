@@ -451,17 +451,22 @@ NWN_ROOT=/path/to/game ./director.py film mymodule.mod --local --stills 4 \
 - **`--local`** plays the module on the client's own server (`+TestNewModule`) instead of the server in Docker: no
   Docker, no CD key (nothing is checked online) and no `--character` (a pregenerated one is the cameraman, unless you
   give one). Its server's log is the client's (`logs/nwclientLog1.txt`, copied into the out folder).
-- **One game client at a time.** A run holds a lock (`/tmp/nwn-director-client.lock`) while its client runs, and waits
-  for another run's, and for any other game client on the machine, to finish (`--lock-wait`, 0 to fail at once,
-  saying whose it is).
+- **One game client at a time.** A run holds a lock (`/tmp/nwn-director-client.lock`, shared by every user) while its
+  client runs, and waits for another run's, and for any other game client on the machine, to finish (`--lock-wait`, 0
+  to fail at once, saying whose it is).
 - **A time limit** (`--time-limit`, 2 hours by default): the run stops, as it does on Ctrl-C or SIGTERM, killing its
-  client (outright: it ignores SIGTERM) and its virtual display. If nwn-director itself is killed, they go with it
-  (`setpriv --pdeathsig`, util-linux), and the next run removes the work folder it left (`~/.cache/nwn-director`).
+  client (outright: it ignores SIGTERM) and its virtual display. Its cleanup runs to the end whatever fails in it (the
+  CD key copy goes first), and a second Ctrl-C doesn't cut it short. If nwn-director itself is killed, the client and
+  display go with it (`setpriv --pdeathsig`, util-linux). What it can't take with it, the next run removes: its work
+  folder (`~/.cache/nwn-director`, with the server's files and any key copy in it), the server's container and its
+  sound sink. A key copy in a `--client-dir` stays until the next run in that folder replaces or removes it.
 - **A client that crashes** leaves its crash report (`*.nwcrash.txt`) in the out folder's `crashreport`, with its
   logs in `logs`.
 - **A client folder of its own each run**, made afresh and removed after: no settings, module, logs or key of an
   earlier run, or of another person's. `--client-dir` keeps one between runs, still without an earlier run's module
-  and logs.
+  and logs; it can't be your own user folder (a run deletes the client folder's logs, vault and key copy).
+- **Shots of the same name** (two spots that round to the same point, two unnamed flights in one area) get `-2`,
+  `-3` added, so each keeps its own video.
 - **`--cd-key FILE`**: a key file (`cdkey.ini` with `YourKey=`, or `nwncdkey.ini`) given to the client for the run
   (also as `BDX_KEY_GAME_KEY`), never printed, and removed from the client's folder at the end.
 - **The game** is found from `--game`, else `$NWN_ROOT`, else the usual places.
