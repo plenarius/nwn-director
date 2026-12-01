@@ -7,6 +7,7 @@ import math
 import os
 import queue
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -215,7 +216,7 @@ class WaitForAngle(unittest.TestCase):
 class LogIn(unittest.TestCase):
     """log_in against a made-up server log: each wait for "Joined" gives the next of joins (None: not joined)."""
 
-    def run_log_in(self, joins, vault_key=None):
+    def run_log_in(self, joins):
         joins = list(joins)
         restarts = []
 
@@ -227,7 +228,7 @@ class LogIn(unittest.TestCase):
 
         with mock.patch.object(d, 'subprocess', mock.Mock()), mock.patch.object(d, 'grab', mock.Mock()), \
                 mock.patch.object(d.time, 'sleep', lambda s: None), mock.patch.object(d, 'log', lambda m: None):
-            d.log_in(FakeLog(), '960x540', vault_key=vault_key, raise_window=False,
+            d.log_in(FakeLog(), '960x540', raise_window=False,
                      restart=lambda: restarts.append(1))
         return len(restarts)
 
@@ -242,10 +243,6 @@ class LogIn(unittest.TestCase):
             self.run_log_in([None, None])
         self.assertIn('never logged in', str(e.exception))
 
-    def test_character_in_another_keys_vault(self):
-        with self.assertRaises(SystemExit) as e:
-            self.run_log_in(['director (KEY2) Joined as Player 1'], vault_key='KEY1')
-        self.assertIn('KEY2', str(e.exception))
 
 
 class StillsDb(unittest.TestCase):
@@ -896,3 +893,42 @@ class SharedMachine(unittest.TestCase):
             os.makedirs(os.path.join(self.dir, name, 'client'))
         d.remove_dead_runs(self.dir)
         self.assertEqual(os.listdir(self.dir), ['areas-ghi'])
+
+
+class ReviewFixes(unittest.TestCase):
+    def test_unique_names(self):
+        self.assertEqual(d.unique_name('vale-40-40', set()), 'vale-40-40')
+        self.assertEqual(d.unique_name('vale-40-40', {'vale-40-40'}), 'vale-40-40-2')
+        self.assertEqual(d.unique_name('vale-40-40', {'vale-40-40', 'vale-40-40-2'}), 'vale-40-40-3')
+
+    def test_client_dir_is_not_the_players_folder(self):
+        with tempfile.TemporaryDirectory() as t:
+            user = os.path.join(t, 'Neverwinter Nights')
+            os.makedirs(user)
+            for bad in (user, t, user + os.sep):
+                with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                    d.refuse_player_folder(bad, user)
+            d.refuse_player_folder(os.path.join(t, 'camera'), user)            # its own folder
+            d.refuse_player_folder(os.path.join(user, 'camera'), user)         # inside it is no harm
+
+    def test_lock_file_opened_without_create_when_it_exists(self):
+        with tempfile.TemporaryDirectory() as t:
+            path = os.path.join(t, 'lock')
+            fd = d.open_lock_file(path)                                         # made
+            os.close(fd)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o666)
+            calls = []
+            real = os.open
+            with mock.patch.object(d.os, 'open', lambda p, flags, *a: calls.append(flags) or real(p, flags, *a)):
+                os.close(d.open_lock_file(path))
+            self.assertFalse(calls[0] & os.O_CREAT)
+
+    def test_cleanup_runs_every_step_and_restores_signals(self):
+        done = []
+        def boom():
+            raise OSError('disk full')
+        before = signal.getsignal(signal.SIGINT)
+        with mock.patch.object(d, 'log', lambda m: done.append('logged')):
+            d.cleanup(lambda: done.append(1), boom, lambda: done.append(2))
+        self.assertEqual(done, [1, 'logged', 2])
+        self.assertEqual(signal.getsignal(signal.SIGINT), before)

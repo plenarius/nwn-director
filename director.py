@@ -171,16 +171,32 @@ def other_clients(ours=()):
     return pids
 
 
+def open_lock_file(path):
+    """The lock file, opened for reading and writing, made (world-writable) if there is none. An existing one is opened
+    without O_CREAT: in a sticky folder like /tmp, fs.protected_regular (systemd's default) refuses O_CREAT on a file
+    another user owns, even one that already exists."""
+    while True:
+        try:
+            return os.open(path, os.O_RDWR)
+        except FileNotFoundError:
+            pass
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o666)
+        except FileExistsError:
+            continue   # another run made it just now
+        try:
+            os.fchmod(fd, 0o666)   # another user's runs take it too
+        except OSError:
+            pass
+        return fd
+
+
 def machine_lock(wait, path=CLIENT_LOCK):
     """Take the machine's one-client lock, waiting up to wait seconds (0: not at all) for the run that holds it and
     then for any client not started by nwn-director. Dies if they don't finish in time. Returns the lock's file, which
     must stay open for the run."""
     end = time.time() + wait
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
-    try:
-        os.fchmod(fd, 0o666)   # another user's runs take it too
-    except OSError:
-        pass
+    fd = open_lock_file(path)
     f = os.fdopen(fd, 'r+')
     told = False
     while True:
@@ -212,11 +228,17 @@ def machine_lock(wait, path=CLIENT_LOCK):
     return f
 
 
-def remove_dead_runs(cache):
-    """Work folders (with their client folder, and any CD key copy) of runs killed outright, which had no cleanup.
-    Only called with the machine's lock held, so no run of film or gui is using one."""
-    for work in glob.glob(os.path.join(cache, 'work-*')) + glob.glob(os.path.join(cache, 'gui-*')):
+def remove_dead_runs(cache, image=None, container=True):
+    """What runs killed outright left (they had no cleanup): their work folders (with the client folder and any CD key
+    copy) and the server container. A Docker run's work folder holds the server's files, owned by root, which only a
+    container can remove. Only called with the machine's lock held, so no run of film or gui is using any of it."""
+    dead = glob.glob(os.path.join(cache, 'work-*')) + glob.glob(os.path.join(cache, 'gui-*'))
+    if dead and container and image and shutil.which('docker'):
+        subprocess.run(['docker', 'rm', '-f', CONTAINER], capture_output=True)
+    for work in dead:
         log(f'removing {work}, left by a run that was killed')
+        if image and shutil.which('docker'):
+            remove_server_files(image, work)
         shutil.rmtree(work, ignore_errors=True)
 
 
@@ -233,6 +255,29 @@ def stop_on_signals(limit):
         signal.signal(s, stop)
     if limit:
         signal.alarm(int(limit))
+
+
+def cleanup(*steps):
+    """A run's cleanup: each step (a callable) runs whatever the ones before it did, and no signal (a second Ctrl-C,
+    the time limit) cuts it short, so a failure early on (a full disk saving the logs) can't leave the CD key copy or
+    the work folder behind. Put the key copy's removal first after the client is stopped."""
+    sigs = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM)
+    old = {s: signal.signal(s, signal.SIG_IGN) for s in sigs}
+    signal.alarm(0)
+    try:
+        for step in steps:
+            try:
+                step()
+            except Exception as e:     # one step failing mustn't stop the rest
+                log(f'cleanup: {getattr(step, "__name__", "a step")} failed: {e}')
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)
+
+
+def remove_key_copy(args):
+    if getattr(args, 'key_copy', None) and os.path.exists(args.key_copy):
+        os.remove(args.key_copy)
 
 
 def key_file(path):
@@ -409,6 +454,16 @@ def route(git):
         rest.remove(nxt)
         stops.append(nxt)
     return [[round(v, 2) for v in p] for p in stops]
+
+
+def unique_name(name, taken):
+    """name, or name-2, name-3 ... if a shot before it has it: each shot's video is named after it, and a second one
+    of the same name (two spots that round to the same point, two unnamed flights in one area) would replace the
+    first."""
+    out, n = name, 2
+    while out in taken:
+        out, n = f'{name}-{n}', n + 1
+    return out
 
 
 def walk_shot(area, git):
@@ -1066,6 +1121,7 @@ def prepare(args, game, work):
             if 'look' in s:     # a look sets the time: a flight's nightfall is for flights without one
                 s.pop('hour', None)
                 s.pop('runInto', None)
+            s['name'] = unique_name(s['name'], {x['name'] for x in shots})
             shots.append(s)
     if copies:
         log(f'{len(copies)} area copies for looks')
@@ -1288,12 +1344,21 @@ def client_aliases(ini, user, cdir):
 STALE_CLIENT_DIRS = ('currentgame', 'logs', 'temp', 'tempclient')
 
 
+def refuse_player_folder(cdir, user):
+    """Dies if the client folder is the player's own user folder or holds it: the client folder's logs, temporary
+    files, vault, settings and key copy are deleted as a run's own."""
+    c, u = os.path.realpath(cdir), os.path.realpath(user)
+    if c == u or u.startswith(c.rstrip(os.sep) + os.sep):
+        die(f'--client-dir {cdir} is (or holds) your user folder {user}: give the cameraman a folder of its own')
+
+
 def prepare_client(args):
     """The cameraman's own user folder (args.client_dir: by default one made for this run), made from the player's:
     their keys and settings (or --cd-key), the module's haks and TLK, film settings, and a local vault holding only
     the cameraman's character. With --local, the server's port too."""
     cdir = os.path.expanduser(args.client_dir)
     user = os.path.expanduser(args.user_dir)
+    refuse_player_folder(cdir, user)
     os.makedirs(cdir, exist_ok=True)
     for d in STALE_CLIENT_DIRS:
         shutil.rmtree(os.path.join(cdir, d), ignore_errors=True)
@@ -1436,6 +1501,11 @@ def start_sink():
     or None (no pactl, or it failed): then the client has no sound."""
     if not shutil.which('pactl'):
         return None
+    # A run killed outright left its sink loaded: unload it (and any other of ours) before making this run's.
+    mods = subprocess.run(['pactl', 'list', 'short', 'modules'], capture_output=True, text=True).stdout
+    for line in mods.splitlines():
+        if f'sink_name={SINK}' in line.split('\t', 2)[-1].split():
+            subprocess.run(['pactl', 'unload-module', line.split('\t', 1)[0]], capture_output=True)
     done = subprocess.run(['pactl', 'load-module', 'module-null-sink', f'sink_name={SINK}',
                            f'sink_properties=device.description={SINK}'], capture_output=True, text=True)
     return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
@@ -1663,12 +1733,11 @@ def cmd_areas(args):
 JOIN_WAIT = 120
 
 
-def log_in(slog, size, screenshot=None, vault_key=None, raise_window=True, restart=None):
+def log_in(slog, size, screenshot=None, raise_window=True, restart=None):
     """Get the cameraman into the game: once the client has joined the server, click Play on the character list (its
     only character is selected; the panel is a fixed size, centred, at the default interface scale), again every few
     seconds until the cameraman is in (a slow client may not have listed it yet). Dies saying why if it doesn't get
-    in, with the screen saved to screenshot if given. vault_key: the public CD key whose server vault holds the
-    character, if the server keeps one (with another key, Play stays greyed out). restart: starts the client again
+    in, with the screen saved to screenshot if given. restart: starts the client again
     (stopping the one running), tried once if it doesn't join: now and then the server can't check the client's CD
     key with Beamdog's master server ("unable to verify your password") and refuses it, and a second try gets in."""
     def fail(why):
@@ -1684,10 +1753,6 @@ def log_in(slog, size, screenshot=None, vault_key=None, raise_window=True, resta
     if not joined:
         fail('the cameraman never got into the game: it never logged in (is the CD key in a game elsewhere? '
              '"still in use")')
-    key = re.search(r'\((\w+)\) Joined as Player', joined)
-    if vault_key and key and key.group(1) != vault_key:
-        fail(f'the cameraman logged in with the CD key {key.group(1)}, but its character is in the vault of '
-             f'{vault_key}')
     w, h = (int(n) for n in size.split('x'))
     for attempt in range(20):
         time.sleep(4 if attempt == 0 else 6)
@@ -1808,7 +1873,8 @@ def cmd_film(args):
     # The module's copy (unpacked and packed: twice its size) on disk, not in /tmp, which is in memory on some systems.
     cache = os.path.expanduser('~/.cache/nwn-director')
     os.makedirs(cache, exist_ok=True)
-    remove_dead_runs(cache)
+    # A --local run removes an earlier Docker run's files too (with a container), but leaves any server running.
+    remove_dead_runs(cache, args.image, container=not args.local)
     work = tempfile.mkdtemp(prefix='work-', dir=cache)
     # A client folder of this run's own unless one is given: nothing of an earlier run's (its settings, the module it
     # played, its logs) or of another run's.
@@ -1868,24 +1934,26 @@ def cmd_film(args):
                                              if kind == 'flight'])
             film_video(slog, out, size, longest, desktop=not offscreen, sink=args.sink, fps=args.fps)
     finally:
-        for client in clients:
-            # SIGKILL: on a normal quit the client crashes tearing down the cameraman's cutscene
-            # invisibility effect and leaves a crash dialog on the desktop.
-            stop_process(client)
-        if args.windows:
-            stop_wine()
-        stop_process(xvfb)
-        if slog:
-            slog.close()
-        stop_sink(sink_module)
-        if cdir:
-            save_client_logs(cdir, out)
-        if getattr(args, 'key_copy', None) and os.path.exists(args.key_copy):
-            os.remove(args.key_copy)
-        if not args.keep_server and not args.local:
-            subprocess.run(['docker', 'rm', '-f', CONTAINER], capture_output=True)
-            remove_server_files(args.image, work)
-        shutil.rmtree(work, ignore_errors=True)
+        def stop_clients():
+            for client in clients:
+                # SIGKILL: on a normal quit the client crashes tearing down the cameraman's cutscene
+                # invisibility effect and leaves a crash dialog on the desktop.
+                stop_process(client)
+
+        def stop_server():
+            if not args.keep_server and not args.local:
+                subprocess.run(['docker', 'rm', '-f', CONTAINER], capture_output=True)
+                remove_server_files(args.image, work)
+
+        cleanup(stop_clients,
+                lambda: remove_key_copy(args),
+                lambda: stop_wine() if args.windows else None,
+                lambda: stop_process(xvfb),
+                lambda: slog.close() if slog else None,
+                lambda: stop_sink(sink_module),
+                lambda: save_client_logs(cdir, out) if cdir else None,
+                stop_server,
+                lambda: shutil.rmtree(work, ignore_errors=True))
     log(f'done: {out}')
 
 

@@ -711,7 +711,7 @@ def cmd_gui(args):
     os.makedirs(cache, exist_ok=True)
     args.lock = d.machine_lock(args.lock_wait)   # held until the run ends
     d.stop_on_signals(args.time_limit)
-    d.remove_dead_runs(cache)
+    d.remove_dead_runs(cache, args.image)
     work = tempfile.mkdtemp(prefix='gui-', dir=cache)
     args.client_dir = args.client_dir or os.path.join(work, 'client')
     user = os.path.expanduser(args.user_dir)
@@ -731,14 +731,12 @@ def cmd_gui(args):
             manifest = run_scale(args, game, shots, (slog, db, args.port), scale, os.path.join(out, scale_dir(scale)))
             runs[scale_dir(scale)] = {'seconds': round(time.time() - t), 'shots': manifest}
     finally:
-        if slog:
-            slog.close()
-        subprocess.run(['docker', 'rm', '-f', d.CONTAINER], capture_output=True)
-        d.remove_server_files(args.image, work)
-        d.save_client_logs(args.client_dir, out)
-        if getattr(args, 'key_copy', None) and os.path.exists(args.key_copy):
-            os.remove(args.key_copy)
-        shutil.rmtree(work, ignore_errors=True)
+        d.cleanup(lambda: d.remove_key_copy(args),
+                  lambda: slog.close() if slog else None,
+                  lambda: subprocess.run(['docker', 'rm', '-f', d.CONTAINER], capture_output=True),
+                  lambda: d.remove_server_files(args.image, work),
+                  lambda: d.save_client_logs(args.client_dir, out),
+                  lambda: shutil.rmtree(work, ignore_errors=True))
     failed = sum(1 for r in runs.values() for s in r['shots'] if s['failed'])
     with open(os.path.join(out, 'manifest.json'), 'w', encoding='utf-8') as f:
         json.dump({'haks': haks, 'tlk': tlk, 'seconds': round(time.time() - started), 'runs': runs}, f, indent=1)

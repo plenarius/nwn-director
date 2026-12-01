@@ -10,6 +10,15 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 - **A flight's carrier keeps to time**: each leg's pace is worked out when it is due, from where the carrier is, so
   time lost on one leg is made up on the next instead of adding up (a 91 s flight ended 19 m short of its last key).
 - **The log says where a shot's walker ended** (`CUT at x,y,z`).
+- **The machine's lock works for every user**: a second user's run no longer fails opening another user's
+  `/tmp/nwn-director-client.lock` (refused by `fs.protected_regular`, systemd's default).
+- **Cleanup runs to the end**: each step runs whatever failed before it, the CD key copy is removed first, and a second
+  Ctrl-C or the time limit no longer cuts it short.
+- **What a killed run left is removed by the next one**: its server's root-owned files (the work folder piled up),
+  its server container and its sound sink.
+- **`--client-dir` can't be your own user folder**, whose logs, vault and key a run would delete.
+- **Shots of the same name** get `-2`, `-3` added instead of replacing each other's video.
+- **Removed**: `log_in`'s `vault_key`, which nothing passed.
 
 - **`film --windows`: the Windows client under Wine** ([README](README.md#the-windows-client)), for bugs only players
   on Windows see. Its Wine folder is made on first use and kept (`~/.cache/nwn-director/wine`).
