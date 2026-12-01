@@ -4,6 +4,13 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **Cranes in flights**: a key's own `pivot` ([README: Flights](README.md#flights)). Between two keys whose pivots
+  differ, the camera is set every frame (direction, distance, pitch and pivot, eased), so it can come down from an
+  aerial into a close-up without the judder of stepped pivots or the jump of engine transitions that finish early.
+- **A flight's carrier keeps to time**: each leg's pace is worked out when it is due, from where the carrier is, so
+  time lost on one leg is made up on the next instead of adding up (a 91 s flight ended 19 m short of its last key).
+- **The log says where a shot's walker ended** (`CUT at x,y,z`).
+
 - **`film --windows`: the Windows client under Wine** ([README](README.md#the-windows-client)), for bugs only players
   on Windows see. Its Wine folder is made on first use and kept (`~/.cache/nwn-director/wine`).
 - **A client's crash reports** are copied into the out folder (`crashreport/`), as its logs are.

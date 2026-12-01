@@ -596,6 +596,7 @@ class Flights(unittest.TestCase):
             {**FLIGHT, 'ease': 20},                                # easing more than half the flight
             {**FLIGHT, 'nightfall': 40},                           # after the last key
             {**FLIGHT, 'name': 'no spaces'},
+            key(1, pivot=40),                                      # a key's pivot out of range
         ]
         for spec in bad:
             with self.subTest(spec=spec), self.assertRaises(SystemExit):
@@ -620,12 +621,10 @@ class Flights(unittest.TestCase):
         self.assertEqual(shot['at'], [40, 40])
         self.assertAlmostEqual(sum(leg.get('secs', leg.get('wait', 0)) for leg in shot['legs']), 30)
         self.assertEqual(shot['legs'][-1]['to'], [56, 58])
-        for leg in shot['legs']:
-            if 'to' in leg:
-                self.assertIn(leg['run'], (0, 1))
-                self.assertTrue(-99 <= leg['pct'] <= 99)
-        # Eased: the first leg is slower than one in the middle.
-        self.assertLess(shot['legs'][0]['pct'], shot['legs'][len(shot['legs']) // 2]['pct'])
+        # Eased: the first leg covers less ground than one in the middle.
+        moves = [leg for leg in shot['legs'] if 'to' in leg]
+        step = lambda i: math.dist(moves[i - 1]['to'], moves[i]['to'])
+        self.assertLess(math.dist(shot['at'], moves[0]['to']), step(len(moves) // 2))
 
     def test_plan_camera_one_move_per_key(self):
         shot = d.plan_flight(self.load({**FLIGHT, 'ramp': 0}))
@@ -653,6 +652,49 @@ class Flights(unittest.TestCase):
         # the ramp's start costs time: its full speed is at least what the move needs without one
         flat = d.plan_flight(self.load({**FLIGHT, 'ramp': 0}))['cams']
         self.assertGreaterEqual(max(c['speed'] for c in cams), max(c['speed'] for c in flat[1:]))
+
+    def crane(self, i, pivot=1):
+        keys = [dict(k) for k in FLIGHT['keys']]
+        keys[i]['pivot'] = pivot
+        return d.plan_flight(self.load({**FLIGHT, 'keys': keys}))
+
+    def test_crane_is_one_record_eased_in_the_game(self):
+        # The pivot falls from 3 to 1 m between the second and third keys: a crane.
+        shot = self.crane(2)
+        self.assertEqual(len(shot['cranes']), 1)
+        c = shot['cranes'][0]
+        self.assertEqual((c['t0'], c['t1']), (15.0, 30.0))
+        self.assertEqual((c['h0'], c['h1']), (3.0, 1.0))
+        self.assertEqual((c['dist1'], c['pitch1']), (8, 76))
+        self.assertAlmostEqual(c['step'], d.CRANE_STEP, places=4)
+        # it starts from the camera the move before it ends on, and the engine makes no move of its own during it
+        before = [m for m in shot['cams'] if m['t'] < 15][-1]
+        self.assertEqual((c['dir0'], c['dist0'], c['pitch0']), (before['dir'], before['dist'], before['pitch']))
+        self.assertFalse([m for m in shot['cams'] if m['t'] >= 15])
+        self.assertEqual(shot['pivot'], 3)
+
+    def test_crane_on_the_first_leg_and_a_move_after_it(self):
+        shot = self.crane(1, pivot=6)
+        c = shot['cranes'][0]
+        self.assertEqual((c['t0'], c['t1'], c['h0'], c['h1']), (0.0, 15.0, 3.0, 6.0))
+        self.assertEqual((c['dir0'], c['dist0'], c['pitch0']),
+                         (shot['cams'][0]['dir'], shot['cams'][0]['dist'], shot['cams'][0]['pitch']))
+        # the next leg (pivot steady at 6) is an engine move again, from where the crane ended
+        after = [m for m in shot['cams'] if m['t'] >= 15]
+        self.assertTrue(after)
+        self.assertTrue(all(1 <= m['speed'] <= 100 for m in after))
+        self.assertEqual(after[-1]['dist'], 8)
+
+    def test_too_much_crane_dies(self):
+        keys = [{'t': i * 70, 'at': [40 + i * 10, 40], 'height': 10, 'pitch': 70, 'heading': 0, 'pivot': 3 + i % 2}
+                for i in range(3)]
+        with self.assertRaises(SystemExit):
+            d.plan_flight(self.load({**FLIGHT, 'keys': keys}))
+
+    def test_no_crane_no_records(self):
+        shot = d.plan_flight(self.load(FLIGHT))
+        self.assertEqual(shot['cranes'], [])
+        self.assertEqual(shot['run'], d.FLIGHT_RUN)
 
     def test_too_fast_or_too_far_dies(self):
         fast = {**FLIGHT, 'keys': [FLIGHT['keys'][0], {**FLIGHT['keys'][1], 't': 1}]}

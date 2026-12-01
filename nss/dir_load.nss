@@ -523,6 +523,51 @@ void Dir_Pace(object o, int nPercent)
         ApplyEffectToObject(DURATION_TYPE_PERMANENT, TagEffect(SupernaturalEffect(EffectMovementSpeedDecrease(-nPercent)), "DIR_PACE"), o);
 }
 
+// The pace that takes oCarrier, running, from where it is to vTo in fSecs, as a movement speed effect. Every leg runs,
+// so the pace always applies to the move in progress, even on a leg the carrier is late for (at 11 m/s, -99 to +99%
+// covers 0.11 to 21.9 m/s).
+void Dir_PaceFor(object oCarrier, vector vTo, float fSecs, float fRun)
+{
+    vector vAt = GetPosition(oCarrier);
+    float fV = sqrt((vTo.x - vAt.x) * (vTo.x - vAt.x) + (vTo.y - vAt.y) * (vTo.y - vAt.y)) / fSecs;
+    float fPct = (fV / fRun - 1.0) * 100.0;
+    int nPct = FloatToInt(fPct >= 0.0 ? fPct + 0.5 : fPct - 0.5);
+    Dir_Pace(oCarrier, nPct > 99 ? 99 : (nPct < -99 ? -99 : nPct));
+}
+
+// One frame of a crane: the camera snapped to where it is due, with its pivot.
+void Dir_CamFrame(object oCam, float fDir, float fDist, float fPitch, float fHeight)
+{
+    Dir_Cam(oCam, fDir, fDist, fPitch, CAMERA_TRANSITION_TYPE_SNAP);
+    SetCameraHeight(oCam, fHeight);
+}
+
+// A crane (jC, from director.py), every frame scheduled now, from the roll: frames scheduled later, a batch at a time,
+// came late by however late their batch ran, a visible step at each batch. Each frame is worked out here from the
+// crane's ends (no JSON read per frame), so a 120 s crane (director.py's limit) is well within one run's instructions.
+void Dir_Crane(object oCam, json jC)
+{
+    float fT0 = Dir_JsonFloat(jC, "t0", 0.0), fT1 = Dir_JsonFloat(jC, "t1", 0.0);
+    float fStep = Dir_JsonFloat(jC, "step", 0.1);
+    float fDir0 = Dir_JsonFloat(jC, "dir0", 0.0), fTurn = Dir_JsonFloat(jC, "turn", 0.0);
+    float fDist0 = Dir_JsonFloat(jC, "dist0", 10.0), fDistD = Dir_JsonFloat(jC, "dist1", 10.0) - fDist0;
+    float fPitch0 = Dir_JsonFloat(jC, "pitch0", 70.0), fPitchD = Dir_JsonFloat(jC, "pitch1", 70.0) - fPitch0;
+    float fH0 = Dir_JsonFloat(jC, "h0", 0.0), fHD = Dir_JsonFloat(jC, "h1", 0.0) - fH0;
+    int nFrames = FloatToInt((fT1 - fT0) / fStep + 0.5);
+    float fN = IntToFloat(nFrames > 0 ? nFrames : 1);
+    int i;
+    for (i = 1; i <= nFrames; i++)
+    {
+        float fU = IntToFloat(i) / fN;
+        float fE = fU * fU * (3.0 - 2.0 * fU);
+        float fDir = fDir0 + fTurn * fE;
+        if (fDir < 0.0) fDir += 360.0;
+        else if (fDir >= 360.0) fDir -= 360.0;
+        DelayCommand(fT0 + (fT1 - fT0) * fU, Dir_CamFrame(oCam, fDir, fDist0 + fDistD * fE, fPitch0 + fPitchD * fE,
+            fH0 + fHD * fE));
+    }
+}
+
 // A flight's camera move: one SetCameraFacing per key, at the transition speed director.py worked out, so the engine
 // eases it frame by frame (a move set again every tick stepped).
 void Dir_FlightCam(object oCam, json jCam)
@@ -531,10 +576,12 @@ void Dir_FlightCam(object oCam, json jCam)
         Dir_JsonInt(jCam, "speed", 0));
 }
 
-// Fly: the carrier's legs as queued actions (each at its own pace), and the camera's moves at their times.
+// Fly: the carrier's legs as queued actions (each paced when it is due), and the camera's moves at their times.
 void Dir_FlightGo(object oCam, object oCarrier, object oArea, json jShot)
 {
     json jLegs = JsonObjectGet(jShot, "legs");
+    float fRun = Dir_JsonFloat(jShot, "run", 11.0);
+    float fLegAt = 0.0;
     int i;
     for (i = 0; i < JsonGetLength(jLegs); i++)
     {
@@ -543,13 +590,17 @@ void Dir_FlightGo(object oCam, object oCarrier, object oArea, json jShot)
         if (fWait >= 0.0)
         {
             AssignCommand(oCarrier, ActionWait(fWait));
+            fLegAt += fWait;
             continue;
         }
         json jTo = JsonObjectGet(jLeg, "to");
         location lTo = Dir_Ground(oArea, JsonGetFloat(JsonArrayGet(jTo, 0)), JsonGetFloat(JsonArrayGet(jTo, 1)));
-        AssignCommand(oCarrier, ActionDoCommand(Dir_Pace(oCarrier, Dir_JsonInt(jLeg, "pct", 0))));
-        AssignCommand(oCarrier, ActionForceMoveToLocation(lTo, Dir_JsonInt(jLeg, "run", 0),
-            Dir_JsonFloat(jLeg, "secs", 2.0) * 3.0 + 5.0));
+        float fSecs = Dir_JsonFloat(jLeg, "secs", 2.0);
+        AssignCommand(oCarrier, ActionForceMoveToLocation(lTo, TRUE, fSecs * 3.0 + 5.0));
+        // The pace is worked out when the leg is due, from where the carrier really is: a carrier that lost time
+        // (a detour, a slope) makes it up instead of falling further behind leg after leg.
+        DelayCommand(fLegAt, Dir_PaceFor(oCarrier, GetPositionFromLocation(lTo), fSecs, fRun));
+        fLegAt += fSecs;
     }
     json jCams = JsonObjectGet(jShot, "cams");
     for (i = 1; i < JsonGetLength(jCams); i++)
@@ -557,12 +608,19 @@ void Dir_FlightGo(object oCam, object oCarrier, object oArea, json jShot)
         json jCam = JsonArrayGet(jCams, i);
         DelayCommand(Dir_JsonFloat(jCam, "t", 0.0), Dir_FlightCam(oCam, jCam));
     }
+    // Cranes, set frame by frame.
+    json jCranes = JsonObjectGet(jShot, "cranes");
+    for (i = 0; i < JsonGetLength(jCranes); i++)
+        Dir_Crane(oCam, JsonArrayGet(jCranes, i));
 }
 
 // End a shot: free the camera and go on to the next one.
 void Dir_Cut(object oCam, object oWalker, int nShot)
 {
-    Dir_Log("CUT");
+    vector vEnd = GetPosition(oWalker);
+    // Where the walker ended: a flight's carrier that didn't reach its last key shows here.
+    Dir_Log("CUT at " + FloatToString(vEnd.x, 0, 1) + "," + FloatToString(vEnd.y, 0, 1) + ","
+        + FloatToString(vEnd.z, 0, 1));
     AttachCamera(oCam, OBJECT_INVALID);
     SetCameraHeight(oCam, 0.0);
     Dir_Pace(oCam, 0);
@@ -659,12 +717,13 @@ void Dir_Action(object oCam, object oWalker, int nShot, int bWalk, string sName)
 {
     Dir_Log("ROLL " + sName);
     Dir_LookRoll(oWalker, nShot, JsonObjectGet(Dir_Shot(nShot), "look"));
-    if (GetLocalInt(oWalker, "DIRECTOR_FLIGHT"))
-        Dir_FlightGo(oCam, oWalker, GetArea(oWalker), Dir_Shot(nShot));
     if (!bWalk && GetLocalInt(GetModule(), "DIRECTOR_STILLS") > 0)
         Dir_Still(oCam, oWalker, nShot, 0);
     else
         DelayCommand(DIRECTOR_TICK, Dir_Track(oCam, oWalker, nShot, bWalk, DIRECTOR_TICK));
+    // A flight's moves after the track: if scheduling them ran out of instructions, the shot still cuts.
+    if (GetLocalInt(oWalker, "DIRECTOR_FLIGHT"))
+        Dir_FlightGo(oCam, oWalker, GetArea(oWalker), Dir_Shot(nShot));
 }
 
 void Dir_Roll(object oCam, object oWalker, object oArea, int nShot)

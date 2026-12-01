@@ -244,6 +244,7 @@ A flight is a camera move planned as keyframes, in a JSON file given with `--fli
 | a key's `height` or `distance` | how high the camera is over the ground under the carrier, or how far it is from the point it looks at (1 to 40 m) |
 | a key's `pitch` | 1 looks straight down, 89 is level |
 | a key's `heading` or `lookAt` | the way the camera looks (degrees, 0 east, 90 north), or a point `[x, y]` to look at; neither: the way the carrier goes |
+| a key's `pivot` | the pivot (below) from this key on; a key whose pivot differs from the one before makes a crane between them |
 | `pivot` | how high over the carrier the point the camera turns about is, metres (2): a raised pivot makes an aerial |
 | `ease` | seconds over which the move starts from rest and comes to rest (3) |
 | `step` | seconds a leg of the carrier's path lasts (1) |
@@ -258,9 +259,14 @@ How it flies, and why (measured off screen on a GTX 1050 with 4 cores, by the im
 - **The camera follows an invisible carrier**, a creature that walks the keys' points on a smooth curve through them,
   in legs of `step` seconds, each at its own pace: the creature's movement is drawn smoothly by the client. Its speed
   in each stretch between keys is steady, changes of speed at the keys are blended over 4 seconds, and the start and
-  end are eased. It walks at `creaturespeed.2da`'s fastest row (5.5 m/s) and is slowed or sped up by movement speed
-  effects, so a flight can go from about 0.06 to 21 m/s. It is immortal rather than plot: a plot creature ignores
-  movement speed decreases (a 50% and an 80% decrease changed nothing).
+  end are eased. It runs at `creaturespeed.2da`'s fastest row (11 m/s) and is slowed or sped up by movement speed
+  effects, so a flight can go from about 0.11 to 21 m/s (slower stretches wait). It is immortal rather than plot: a
+  plot creature ignores movement speed decreases (a 50% and an 80% decrease changed nothing).
+- **Every leg runs** (11 m/s, -99 to +99%): a carrier late for a leg is still on the one before, and with walking and
+  running legs a pace worked out for one mode was applied to a move in the other.
+- **Each leg's pace is worked out when the leg is due**, from where the carrier really is to where it should be at
+  the leg's end, so a carrier that lost time (a detour round a placeable, a slope) catches up. Paced in advance
+  instead, a 91 s flight's carrier ended 28 s behind, 19 m short of its last key; paced as it goes, it ended on it.
 - **The camera turns, tilts and zooms by itself between keys**: one `SetCameraFacing` per key, at the transition speed
   that gets it to the next key's direction, distance and pitch on time. A transition turns at a steady
   0.23 × n<sup>1.5</sup> degrees a second (n 2: 0.65, n 5: 2.6, n 20: about 16), tilts at about 0.2 × n degrees a second
@@ -273,7 +279,16 @@ How it flies, and why (measured off screen on a GTX 1050 with 4 cores, by the im
   time. The speeds are whole numbers, so a slow move (n 2 or less) can't ramp, and each step is still a small change.
   A move that arrives before the next key stops there at once: plan keys so that turns, tilts and zooms run until the
   next key (similar changes key to key, no sudden big turns), and keep the heading steady where nothing needs to turn.
-- **The pivot is set once, before the camera rolls**: `SetCameraHeight` doesn't ease, it jumps.
+- **The pivot is set before the camera rolls**: `SetCameraHeight` doesn't ease, it jumps.
+- **A crane is set every frame.** Between two keys whose pivots differ, the camera's direction, distance, pitch and
+  pivot are all set 60 times a second, eased in and out, with no engine transition, as Gestalt's cutscene library
+  does (`GestaltCameraCraneSmooth`). Every frame is scheduled as the flight starts (scheduled a second at a time,
+  each second's frames came late by however late that second's batch ran, a step at each), and a flight can have at
+  most 120 s of crane, which a script run's instructions allow with room to spare (a 120 s crane was filmed to the
+  end). Set every 0.1 s, the pivot's jumps showed as a judder (1.2 to 1.6 pixels of
+  vertical jitter a frame at 640x360, against 0.1 standing still); left to engine transitions, the tilt and zoom
+  arrived seconds before the pivot and stopped dead, a visible jump. Set every frame, the worst frame-to-frame jump
+  over a 12 s crane to a close-up was 0.6 pixels.
 - **Not used:** a visual transform (`SetObjectVisualTransform`) moves what is drawn, not the creature, and the camera
   stays where the creature is: a glide or a rise of the carrier by visual transform left the picture still.
 - **The camera passes through what is in its way** (collision is off for flights, so it doesn't jump when ground comes
