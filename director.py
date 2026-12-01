@@ -1660,6 +1660,13 @@ def raise_client():
         subprocess.run(['xdotool', 'windowactivate', '--sync', win], capture_output=True, timeout=10)
 
 
+def park_pointer(size):
+    """The pointer to the middle of the screen: left at an edge (where the Play click or the desktop put it), it turns
+    the camera round and round as soon as a scene hands the player their camera back."""
+    w, h = (int(n) for n in size.split('x'))
+    subprocess.run(['xdotool', 'mousemove', str(w // 2), str(h // 2)], capture_output=True, timeout=10)
+
+
 def screen_size():
     out = subprocess.run(['xrandr', '--current'], capture_output=True, text=True).stdout
     m = re.search(r'current (\d+) x (\d+)', out)
@@ -1847,6 +1854,7 @@ def film_video(slog, out, size, seconds, desktop=True, sink=None, fps=30, master
                 log(f'recording {name}')
                 if desktop:
                     raise_client()
+                park_pointer(size)
                 path = os.path.join(out, name + ('.master.mkv' if master else '.mp4'))
                 recorder = record(path, size, sink, fps, master)
                 if master:
