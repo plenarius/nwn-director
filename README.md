@@ -129,6 +129,7 @@ Options (`./director.py film --help` for all of them):
 | `--event AREA@X,Y=CODE` / `--event AREA@TAG=CODE` | a spot where CODE runs 3 seconds in (repeatable) |
 | `--flight FILE` | a [flight](#flights) from the keyframes in FILE (repeatable) |
 | `--fps N` | frames a second the videos are recorded at, constant (default 30) |
+| `--master` | record losslessly (4:4:4, uncompressed sound), then make each video a ProRes 422 HQ `.mov`, to edit, and a high-quality `.mp4`, to watch, once every shot is recorded |
 | `--stills N` | spots as N stills and a contact sheet instead of a video, drawn on the CPU in a virtual display (spots only) |
 | `--look LOOK,LOOK` | film every shot once in each of these [looks](#looks) (`none`: as without one) |
 | `--looks FILE` | another looks file instead of [looks.json](looks.json) |

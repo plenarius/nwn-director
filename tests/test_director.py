@@ -738,6 +738,41 @@ class Recording(unittest.TestCase):
         self.assertEqual(cmd[cmd.index('-framerate') + 1], '30')
         self.assertEqual(cmd[cmd.index('-r') + 1], '30')
 
+    def test_master_is_lossless_full_colour_with_plain_sound(self):
+        listing = mock.Mock(stdout=' V....D h264_nvenc  NVIDIA NVENC H.264 encoder')
+        with mock.patch.object(d.subprocess, 'run', return_value=listing), \
+                mock.patch.object(d.shutil, 'which', return_value='/usr/bin/nvidia-smi'):
+            master, plain = d.encoder(master=True), d.encoder()
+        self.assertEqual(master[master.index('-tune') + 1], 'lossless')
+        self.assertEqual(master[master.index('-pix_fmt') + 1], 'yuv444p')
+        self.assertEqual(plain[plain.index('-pix_fmt') + 1], 'yuv420p')
+        with mock.patch.object(d.subprocess, 'run', return_value=mock.Mock(stdout='')), \
+                mock.patch.object(d.shutil, 'which', return_value=None):
+            cpu = d.encoder(master=True)
+        self.assertEqual(cpu[cpu.index('-qp') + 1], '0')
+        with mock.patch.object(d.subprocess, 'Popen') as popen, mock.patch.dict(os.environ, {'DISPLAY': ':99'}), \
+                mock.patch.object(d, 'encoder', return_value=['-c:v', 'h264_nvenc']):
+            d.record('/tmp/x.master.mkv', '1920x1080', sink='s', fps=30, master=True)
+        cmd = popen.call_args[0][0]
+        self.assertEqual(cmd[cmd.index('-c:a') + 1], 'pcm_s16le')
+
+    def test_finish_master_makes_prores_and_mp4_and_keeps_raw_on_failure(self):
+        with tempfile.TemporaryDirectory() as t:
+            raw = os.path.join(t, 'a.master.mkv')
+            open(raw, 'w').close()
+            with mock.patch.object(d.subprocess, 'run', return_value=mock.Mock(returncode=1)), \
+                    mock.patch.object(d, 'log', lambda m: None):
+                d.finish_master(raw, os.path.join(t, 'a.mov'), os.path.join(t, 'a.mp4'))
+            self.assertTrue(os.path.exists(raw))
+            with mock.patch.object(d.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run, \
+                    mock.patch.object(d, 'log', lambda m: None):
+                d.finish_master(raw, os.path.join(t, 'a.mov'), os.path.join(t, 'a.mp4'))
+            self.assertFalse(os.path.exists(raw))
+            cmd = run.call_args[0][0]
+            self.assertEqual(cmd[cmd.index('-profile:v') + 1], '3')      # ProRes 422 HQ
+            self.assertIn(os.path.join(t, 'a.mov'), cmd)
+            self.assertIn(os.path.join(t, 'a.mp4'), cmd)
+
 
 if __name__ == '__main__':
     unittest.main()

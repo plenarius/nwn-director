@@ -1663,16 +1663,37 @@ def screen_size():
     return f'{m.group(1)}x{m.group(2)}' if m else '1920x1080'
 
 
-def encoder():
+def encoder(master=False):
+    """The recorder's video encoder: on the GPU when there is one. A master (--master) is lossless, in full colour
+    (4:4:4), to be encoded afterwards (finish_master), when nothing is being recorded."""
     encoders = subprocess.run(['ffmpeg', '-hide_banner', '-encoders'], capture_output=True, text=True).stdout
-    if 'h264_nvenc' in encoders and shutil.which('nvidia-smi'):
-        return ['-c:v', 'h264_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', '19', '-b:v', '0']
-    return ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20']
+    nvenc = 'h264_nvenc' in encoders and shutil.which('nvidia-smi')
+    if master:
+        return (['-c:v', 'h264_nvenc', '-preset', 'p7', '-tune', 'lossless'] if nvenc else
+                ['-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0']) + ['-pix_fmt', 'yuv444p']
+    if nvenc:
+        return ['-c:v', 'h264_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', '19', '-b:v', '0', '-pix_fmt', 'yuv420p']
+    return ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p']
 
 
-def record(path, size, sink=None, fps=30):
+def finish_master(raw, mov, mp4):
+    """A master recording (lossless, raw) made into mov, ProRes 422 HQ (10-bit, uncompressed sound) for editing,
+    and mp4, H.264 at a high quality, to watch; raw is removed once both are made."""
+    log(f'encoding {os.path.basename(mov)} and {os.path.basename(mp4)}')
+    done = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', raw,
+                           '-map', '0', '-c:v', 'prores_ks', '-profile:v', '3', '-pix_fmt', 'yuv422p10le',
+                           '-vendor', 'apl0', '-c:a', 'pcm_s16le', mov,
+                           '-map', '0', '-c:v', 'libx264', '-preset', 'slow', '-crf', '16', '-pix_fmt', 'yuv420p',
+                           '-c:a', 'aac', '-b:a', '256k', '-movflags', '+faststart', mp4])
+    if done.returncode == 0:
+        os.remove(raw)
+    else:
+        log(f'encoding failed; the lossless recording is kept: {raw}')
+
+
+def record(path, size, sink=None, fps=30, master=False):
     """Record the screen at fps frames a second, and the game's sound from the monitor of sink (off screen: the
-    director's own) or of the default output, to path."""
+    director's own) or of the default output, to path (a master: lossless, with uncompressed sound)."""
     monitor = sink or shutil.which('pactl') and subprocess.run(['pactl', 'get-default-sink'], capture_output=True,
                                                                text=True).stdout.strip()
     # Wall-clock timestamps and a constant frame rate out: on a busy machine x11grab misses frames, and without these
@@ -1684,9 +1705,9 @@ def record(path, size, sink=None, fps=30):
            '-video_size', size, '-draw_mouse', '0', '-i', os.environ['DISPLAY']]
     if monitor:
         cmd += ['-use_wallclock_as_timestamps', '1', '-f', 'pulse', '-i', monitor + '.monitor']
-    cmd += encoder() + ['-pix_fmt', 'yuv420p', '-fps_mode', 'cfr', '-r', str(fps)]
+    cmd += encoder(master) + ['-fps_mode', 'cfr', '-r', str(fps)]
     if monitor:
-        cmd += ['-c:a', 'aac', '-b:a', '192k']
+        cmd += ['-c:a', 'pcm_s16le'] if master else ['-c:a', 'aac', '-b:a', '192k']
     return subprocess.Popen(dies_with_us(cmd + [path]), stdin=subprocess.DEVNULL)
 
 
@@ -1810,10 +1831,11 @@ def take_stills(slog, out, db, client=None):
     return sheets
 
 
-def film_video(slog, out, size, seconds, desktop=True, sink=None, fps=30):
-    """Record every shot from its ROLL to its CUT as out/<shot>.mp4. On the desktop, the game's window is brought to
-    the front first."""
+def film_video(slog, out, size, seconds, desktop=True, sink=None, fps=30, master=False):
+    """Record every shot from its ROLL to its CUT as out/<shot>.mp4 (a master: also <shot>.mov, made once every shot
+    is recorded). On the desktop, the game's window is brought to the front first."""
     recorder = None
+    masters = []
     try:
         # The longest wait between markers is a shot (--seconds) plus loading the next area.
         for what, rest in markers(slog, seconds + 120):
@@ -1822,7 +1844,10 @@ def film_video(slog, out, size, seconds, desktop=True, sink=None, fps=30):
                 log(f'recording {name}')
                 if desktop:
                     raise_client()
-                recorder = record(os.path.join(out, name + '.mp4'), size, sink, fps)
+                path = os.path.join(out, name + ('.master.mkv' if master else '.mp4'))
+                recorder = record(path, size, sink, fps, master)
+                if master:
+                    masters.append(name)
             elif what == 'CUT' and recorder:
                 recorder.send_signal(signal.SIGINT)
                 recorder.wait()
@@ -1831,6 +1856,10 @@ def film_video(slog, out, size, seconds, desktop=True, sink=None, fps=30):
         if recorder:
             recorder.send_signal(signal.SIGINT)
             recorder.wait()
+    # Encoded after the last shot, so the encoder doesn't take the CPU from a shot being recorded.
+    for name in masters:
+        base = os.path.join(out, name)
+        finish_master(base + '.master.mkv', base + '.mov', base + '.mp4')
 
 
 def remove_server_files(image, work):
@@ -1932,7 +1961,8 @@ def cmd_film(args):
             # The longest shot: --seconds, or a flight's own length.
             longest = max([args.seconds] + [spec['keys'][-1]['t'] for kind, _, spec, _ in args.shot_specs
                                              if kind == 'flight'])
-            film_video(slog, out, size, longest, desktop=not offscreen, sink=args.sink, fps=args.fps)
+            film_video(slog, out, size, longest, desktop=not offscreen, sink=args.sink, fps=args.fps,
+                       master=args.master)
     finally:
         def stop_clients():
             for client in clients:
@@ -2029,6 +2059,9 @@ def main():
     f.add_argument('--fps', type=int, default=30,
                    help='frames a second the videos are recorded at, constant (30: smoother than 60 on a client that '
                         'draws 30 to 50)')
+    f.add_argument('--master', action='store_true',
+                   help='record losslessly, then make each video a ProRes 422 HQ .mov (to edit) and a high-quality '
+                        '.mp4 (to watch), once every shot is recorded')
     f.add_argument('--character', help="the cameraman's character (.bic); not needed with --local")
     f.add_argument('--local', action='store_true',
                    help="run the module on the client's own server (+TestNewModule) instead of Docker: no Docker, "
