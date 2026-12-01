@@ -260,8 +260,8 @@ How it flies, and why (measured off screen on a GTX 1050 with 4 cores, by the im
   in legs of `step` seconds, each at its own pace: the creature's movement is drawn smoothly by the client. Its speed
   in each stretch between keys is steady, changes of speed at the keys are blended over 4 seconds, and the start and
   end are eased. It runs at `creaturespeed.2da`'s fastest row (11 m/s) and is slowed or sped up by movement speed
-  effects, so a flight can go from about 0.11 to 21 m/s (slower stretches wait). It is immortal rather than plot: a plot creature ignores
-  movement speed decreases (a 50% and an 80% decrease changed nothing).
+  effects, so a flight can go from about 0.11 to 21 m/s (slower stretches wait). It is immortal rather than plot: a
+  plot creature ignores movement speed decreases (a 50% and an 80% decrease changed nothing).
 - **Every leg runs** (11 m/s, -99 to +99%): a carrier late for a leg is still on the one before, and with walking and
   running legs a pace worked out for one mode was applied to a move in the other.
 - **Each leg's pace is worked out when the leg is due**, from where the carrier really is to where it should be at
