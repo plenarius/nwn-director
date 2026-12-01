@@ -3,6 +3,7 @@
     python3 -m unittest discover tests
 """
 import argparse
+import glob
 import json
 import os
 import shutil
@@ -269,3 +270,41 @@ class Pictures(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class GuiCleanup(unittest.TestCase):
+    """cmd_gui's cleanup with the server and the scale runs swapped for stand-ins: a failure mid-run still removes the
+    key copy, the server and the work folder."""
+
+    def test_a_failure_mid_scale_still_cleans_up(self):
+        t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, t, True)
+        docker = []
+        args = argparse.Namespace(game=None, shots='x', only=None, scale='1', out=os.path.join(t, 'out'), lock_wait=0,
+                                  time_limit=0, image='img', client_dir=None, user_dir=os.path.join(t, 'user'),
+                                  port=5121)
+
+        def run_scale(a, *rest):
+            os.makedirs(a.client_dir)
+            a.key_copy = os.path.join(a.client_dir, 'cdkey.ini')
+            open(a.key_copy, 'w').close()
+            raise OSError('the client crashed')
+
+        def run(cmd, **k):
+            if cmd[:2] == ['docker', 'rm']:
+                docker.append(cmd)
+            return mock.Mock(returncode=0, stdout='')
+
+        with mock.patch.dict(os.environ, {'HOME': t}), mock.patch.object(gui.shutil, 'which', lambda x: '/bin/' + x), \
+                mock.patch.object(gui.subprocess, 'run', run), \
+                mock.patch.multiple(gui, load_shots=lambda p: [{'window': 'w'}], hak_list=lambda a: ([], None),
+                                    make_module=lambda *a: os.path.join(t, 'home'), run_scale=run_scale), \
+                mock.patch.multiple(gui.d, find_game=lambda g: t, machine_lock=lambda w: None,
+                                    stop_on_signals=lambda l: None, start_server=lambda a, h: None,
+                                    ServerLog=lambda *a: mock.Mock(), remove_server_files=lambda i, w: None,
+                                    save_client_logs=lambda c, o: None, log=lambda m: None):
+            with self.assertRaises(OSError):
+                gui.cmd_gui(args)
+        self.assertFalse(os.path.exists(args.key_copy))
+        self.assertTrue(docker)
+        self.assertEqual(glob.glob(os.path.join(t, '.cache', 'nwn-director', 'gui-*')), [])

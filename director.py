@@ -1912,7 +1912,7 @@ def cmd_film(args):
     # none where they look.
     user = os.path.expanduser(args.user_dir)
     os.environ.setdefault('NWN_HOME', user if os.path.isdir(user) else work)
-    clients, slog, xvfb, sink_module, cdir = [], None, None, None, None
+    clients, logs, slog, xvfb, sink_module, cdir = [], [], None, None, None, None
     try:
         home = prepare(args, game, work)
         if not args.local:
@@ -1945,7 +1945,8 @@ def cmd_film(args):
         def launch():
             for client in clients:
                 stop_process(client)
-            clients.append(start_client(args, game, cdir, open(os.path.join(out, 'client.log'), 'a')))
+            logs.append(open(os.path.join(out, 'client.log'), 'a'))
+            clients.append(start_client(args, game, cdir, logs[-1]))
 
         launch()
         size = STILLS_SIZE if args.stills else FILM_SIZE if args.vglrun else screen_size()
@@ -1969,6 +1970,8 @@ def cmd_film(args):
                 # SIGKILL: on a normal quit the client crashes tearing down the cameraman's cutscene
                 # invisibility effect and leaves a crash dialog on the desktop.
                 stop_process(client)
+            for f in logs:
+                f.close()
 
         def stop_server():
             if not args.keep_server and not args.local:
