@@ -127,6 +127,7 @@ Options (`./director.py film --help` for all of them):
 | `--areas A,B` | walkthroughs of these areas, in this order |
 | `--spot AREA@X,Y` / `--spot AREA@TAG` | circle a point, or an object by tag (repeatable); add `/FACING` (degrees, 0 east, 90 north) to start the circle looking that way |
 | `--event AREA@X,Y=CODE` / `--event AREA@TAG=CODE` | a spot where CODE runs 3 seconds in (repeatable) |
+| `--scene AREA@X,Y=CODE` / `--scene AREA@TAG=CODE` | a module's own cutscene as a player sees it: the cameraman, visible and with its interface and camera back, stands at the place and CODE runs on it at the roll; the module's scripts move the camera, for `--seconds` (repeatable) |
 | `--flight FILE` | a [flight](#flights) from the keyframes in FILE (repeatable) |
 | `--fps N` | frames a second the videos are recorded at, constant (default 30) |
 | `--master` | record losslessly (4:4:4, uncompressed sound), then make each video a ProRes 422 HQ `.mov`, to edit, and a high-quality `.mp4`, to watch, once every shot is recorded |
