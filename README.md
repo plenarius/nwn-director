@@ -13,6 +13,9 @@ the game's sound.
 - **Events**: a spot where something happens a few seconds in: a script of the module, or a
   line of NWScript you give it (open a door, cast a spell, spawn a creature), so the clip shows
   what the engine really does.
+- **Actors**: a character standing, walking and running up and down a small flat area, mounted or on foot, with
+  the cloak, robe or armour parts you give it, filmed from a circling or side camera: to see how a part moves in
+  the game. See [Actors](#actors).
 - **Flights**: long camera moves from keyframes you give (where, how high, which way, how steep), flown smoothly
   over a minute or more: a crane rising over a ridge, a low glide over water, a dolly along a canyon. See
   [Flights](#flights).
@@ -129,6 +132,8 @@ Options (`./director.py film --help` for all of them):
 | `--event AREA@X,Y=CODE` / `--event AREA@TAG=CODE` | a spot where CODE runs 3 seconds in (repeatable) |
 | `--scene AREA@X,Y=CODE` / `--scene AREA@TAG=CODE` | a module's own cutscene as a player sees it: the cameraman, visible and with its interface and camera back, stands at the place and CODE runs on it at the roll; the module's scripts move the camera, for `--seconds` (repeatable) |
 | `--flight FILE` | a [flight](#flights) from the keyframes in FILE (repeatable) |
+| `--actor FILE` | an [actor](#actors): a character from the spec in FILE, standing, walking and running in a loop (repeatable) |
+| `--cpu` | film in a virtual display of its own, drawing on the CPU at 960x540: no GPU or desktop, a few frames a second |
 | `--fps N` | frames a second the videos are recorded at, constant (default 30) |
 | `--master` | record losslessly (4:4:4, uncompressed sound), then make each video a ProRes 422 HQ `.mov`, to edit, and a high-quality `.mp4`, to watch, once every shot is recorded |
 | `--stills N` | spots as N stills and a contact sheet instead of a video, drawn on the CPU in a virtual display (spots only) |
@@ -296,6 +301,46 @@ How it flies, and why (measured off screen on a GTX 1050 with 4 cores, by the im
 - **The camera passes through what is in its way** (collision is off for flights, so it doesn't jump when ground comes
   between it and the carrier): plan the keys clear of trees, rocks and walls, with the carrier on walkable ground. A
   carrier that meets a placeable walks round it.
+
+## Actors
+
+An actor is a character filmed while it stands, walks and runs, to see how a part of it moves in the game: a cloak
+or a pack on a rider, a robe's panel over the saddle. Its spec is a JSON file given with `--actor` (one file an actor):
+
+```json
+{"name": "rider", "appearance": 6, "phenotype": 3, "tail": 16, "cloak": 200,
+ "moves": ["stand", "walk", "stand", "run"], "camera": "side", "seconds": 40}
+```
+
+| Key | |
+|---|---|
+| `name` | the clip's name (`<area>-<name>`; the spec file's name) |
+| `creature` | a character (`.bic`) or creature blueprint (`.utc`, or nwn_gff's `.utc.json`) to start from, relative to the spec; none: the base game's commoner (`nw_commale`) |
+| `appearance`, `gender`, `phenotype`, `head` | `appearance.2da`, `gender.2da` and `phenotype.2da` rows and the head's number (3 and 5 are mounted phenotypes) |
+| `body` | body parts by name, as the toolset names them or as the models do: `{"torso": 2, "shinl": 3}` |
+| `armour` | an armour's parts by the same names, `robe` among them: `{"torso": 5, "lshoul": 3}`; the armour the creature wears, or one made for it |
+| `robe`, `cloak` | a `parts_robe.2da` row worn over the armour; a cloak of `cloakmodel.2da` row N (0: none) |
+| `tail`, `wings` | `tailmodel.2da` and `wingmodel.2da` rows: a horse is a tail under a mounted phenotype |
+| `moves` | what it does, in a loop: `stand` (3 s), `walk` and `run` (up and down its path), `mount` and `dismount` (`stand`, `walk`, `stand`, `run`) |
+| `mounted` | the phenotype and tail `mount` sets: `{"phenotype": 3, "tail": 16}`; `dismount` sets phenotype 0 and no tail |
+| `camera` | `circle` round the actor once over the clip, `side`: follows it from the side of its path, `fixed`: watches the middle of its path from the side (`circle`) |
+| `distance`, `pitch` | the camera's distance (6 m) and pitch (75: 1 looks straight down, 89 is level) |
+| `length` | its path, metres (12) |
+| `seconds` | the clip's length (`--seconds`) |
+| `area` | `AREA@X,Y/FACING`: where its path starts in an area of the module, and the way it runs (degrees, 0 east, 90 north); none: a flat area of its own |
+
+Without `area`, nwn-director adds an area of its own to the module's copy, `dir_flat`: 4 by 4 tiles of plain grass of
+the base game's Rural tileset, lit by day, with nothing in it; the path runs west to east across its middle. The
+module's haks are loaded, so the actor wears what they have. The armour proficiencies are given to the actor, so the
+game takes no armour off it, and the items are worn whole, as a creature placed in an area wears them.
+
+The client draws the actor as players see it, the engine posing every part: compare its clip with a renderer's
+picture of the same character. With `--cpu` (and `--local`), a run needs neither a GPU nor a desktop nor a CD key,
+at the few frames a second the CPU manages: enough to see where a part goes, not how smooth it is.
+
+```sh
+./director.py film mymodule.mod --local --cpu --actor rider.json --out out/rider
+```
 
 ## GUI shots
 

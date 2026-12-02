@@ -4,6 +4,12 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **`film --actor FILE`: a character standing, walking and running** in a small flat area of its own (or at a place in
+  the module), mounted or on foot, with the cloak, robe, armour parts, tail or wings its spec gives, filmed from a
+  circling, side or fixed camera ([README: Actors](README.md#actors)). `mount` and `dismount` moves switch its
+  phenotype and horse.
+- **`film --cpu`**: videos from a client drawing on the CPU in a virtual display of its own, as stills are, for a
+  machine with no GPU or desktop.
 - **The client's log file is closed** when a run ends; a client started again (a refused login) left its first one open.
 - **Tests:** `film` and `gui` run end to end with the client, server, display and sound swapped for stand-ins, failing
   partway, to check their cleanup: the CD key copy removed, everything started stopped, the work folder gone.

@@ -410,7 +410,7 @@ class ServerLogLines(unittest.TestCase):
 
 class ShotSpecs(unittest.TestCase):
     def args(self, **kw):
-        base = dict(areas=None, spot=[], event=[], scene=[], flight=[], stills=0)
+        base = dict(areas=None, spot=[], event=[], scene=[], flight=[], actor=[], stills=0)
         return types.SimpleNamespace(**{**base, **kw})
 
     def test_order_and_parts(self):
@@ -427,6 +427,81 @@ class ShotSpecs(unittest.TestCase):
                    dict(spot=['a@b'], stills=-1), dict(areas='a', stills=4), dict(scene=['a@b=x'], stills=4)):
             with self.subTest(kw=kw), self.assertRaises(SystemExit):
                 d.shot_specs(self.args(**kw))
+
+
+class Actors(unittest.TestCase):
+    def write(self, spec):
+        fd, path = tempfile.mkstemp(suffix='.json')
+        with os.fdopen(fd, 'w') as fh:
+            json.dump(spec, fh)
+        self.addCleanup(os.remove, path)
+        return path
+
+    def test_spec_defaults_and_name(self):
+        path = self.write({'phenotype': 3, 'tail': 16, 'cloak': 200})
+        spec = d.load_actor(path)
+        self.assertEqual(spec['name'], os.path.splitext(os.path.basename(path))[0])
+        self.assertNotIn('area', spec)
+
+    def test_bad_specs_die(self):
+        for spec in ({'horse': 16}, {'phenotype': -1}, {'cloak': 'big'}, {'body': {'tail': 2}},
+                     {'armour': {'torso': 300}}, {'moves': ['fly']}, {'moves': ['mount']},
+                     {'mounted': {'horse': 1}}, {'camera': 'drone'}, {'pitch': 95}, {'seconds': 0},
+                     {'creature': 'nowhere.bic'}, [1]):
+            with self.subTest(spec=spec), self.assertRaises(SystemExit):
+                d.load_actor(self.write(spec))
+
+    def test_shot_specs_take_actors_in_the_flat_area_or_a_given_one(self):
+        flat, given = self.write({}), self.write({'area': 'meadow@10,20/90'})
+        args = ShotSpecs.args(None, actor=[flat, given])
+        specs = d.shot_specs(args)
+        self.assertEqual([(k, a) for k, a, _, _ in specs], [('actor', None), ('actor', 'meadow')])
+        args.stills = 4
+        with self.assertRaises(SystemExit):
+            d.shot_specs(args)
+
+    def test_looks_and_items_over_the_base(self):
+        base = {'__data_type': 'BIC ', 'ScriptSpawn': {'type': 'resref', 'value': 'x'}, 'IsPC': {'type': 'byte', 'value': 1},
+                'BodyPart_Torso': {'type': 'byte', 'value': 1},
+                'Equip_ItemList': {'type': 'list', 'value': [
+                    {'__struct_id': 0x40, 'BaseItem': {'type': 'int', 'value': 80}},
+                    {'__struct_id': 0x10, 'BaseItem': {'type': 'int', 'value': 1}}]}}
+        c = d.actor_creature(base, {'appearance': 3, 'phenotype': 3, 'tail': 16, 'cloak': 200, 'robe': 8,
+                                    'body': {'chest': 2}, 'armour': {'lshoul': 199}})
+        self.assertEqual(c['__data_type'], 'UTC ')
+        self.assertEqual(c['ScriptSpawn']['value'], '')
+        self.assertEqual(c['IsPC']['value'], 0)
+        self.assertEqual((c['Appearance_Type']['value'], c['Phenotype']['value'], c['Tail_New']['value']), (3, 3, 16))
+        self.assertEqual(c['BodyPart_Torso']['value'], 2)
+        worn = {i['__struct_id']: i for i in c['Equip_ItemList']['value']}
+        self.assertEqual(sorted(worn), [0x2, 0x10, 0x40], 'the weapon kept, the cloak replaced, an armour added')
+        self.assertEqual(worn[0x40]['ModelPart1']['value'], 200)
+        self.assertEqual((worn[0x2]['ArmorPart_LShoul']['value'], worn[0x2]['ArmorPart_Robe']['value'],
+                          worn[0x2]['ArmorPart_Torso']['value']), (199, 8, 1))
+        self.assertEqual({f['Feat']['value'] for f in c['FeatList']['value']}, set(d.ARMOR_FEATS))
+        self.assertEqual(base['ScriptSpawn']['value'], 'x', 'the base is not changed')
+
+    def test_steps_go_out_and_back_and_loop_from_the_start(self):
+        spec = {'name': 'a', 'moves': ['stand', 'walk', 'mount', 'run'], 'mounted': {'phenotype': 3, 'tail': 16},
+                'camera': 'side', 'length': 10}
+        shot = d.actor_shot('meadow', {}, spec, '10,20/90', 'dir_act0')
+        self.assertEqual(shot['steps'], [['stand', d.ACTOR_STAND], ['walk', [10.0, 30.0]], ['mount', 3, 16],
+                                         ['run', [10.0, 20.0]]])
+        self.assertEqual((shot['kind'], shot['facing'], shot['middle'], shot['camera']), ('actor', 90.0, [10.0, 25.0], 'side'))
+        one_way = d.actor_shot('meadow', {}, {'name': 'b', 'moves': ['walk']}, '0,0', 'dir_act1')
+        self.assertEqual(one_way['steps'], [['walk', [d.ACTOR_LENGTH, 0.0]], ['walk', [0.0, 0.0]]], 'back before it loops')
+        with self.assertRaises(SystemExit):
+            d.actor_shot('meadow', {}, {'name': 'c'}, 'door', 'dir_act2')
+
+    def test_flat_area_is_plain_grass_tiles(self):
+        written = {}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(d, 'write_gff', lambda data, path: written.update({path: data})):
+            base = d.flat_area(tmp)
+        are = written[base + '.are']
+        self.assertEqual((are['Width']['value'], are['Tileset']['value']), (d.FLAT_SIZE, d.FLAT_TILESET))
+        self.assertEqual({t['Tile_ID']['value'] for t in are['Tile_List']['value']}, {d.FLAT_TILE})
+        self.assertEqual(len(are['Tile_List']['value']), d.FLAT_SIZE ** 2)
+        self.assertEqual(written[base + '.git']['Creature List']['value'], [])
 
 
 class Looks(unittest.TestCase):
@@ -729,7 +804,7 @@ class Flights(unittest.TestCase):
     def test_shot_specs_take_flights(self):
         path = flight_file(FLIGHT)
         try:
-            args = types.SimpleNamespace(areas=None, spot=[], event=[], scene=[], flight=[path], stills=0)
+            args = types.SimpleNamespace(areas=None, spot=[], event=[], scene=[], flight=[path], actor=[], stills=0)
             (spec,) = d.shot_specs(args)
             self.assertEqual(spec[:2], ('flight', 'vale'))
             with self.assertRaises(SystemExit):
@@ -987,7 +1062,7 @@ class FilmCleanup(unittest.TestCase):
         self.addCleanup(shutil.rmtree, t, True)
         calls = {'stopped': [], 'sink': [], 'docker': []}
         args = types.SimpleNamespace(
-            stills=0, desktop=False, vglrun=None, game=None, windows=False, out=os.path.join(t, 'out'),
+            stills=0, cpu=False, desktop=False, vglrun=None, game=None, windows=False, out=os.path.join(t, 'out'),
             lock_wait=0, time_limit=0, image='img', local=local, client_dir=None, user_dir=os.path.join(t, 'user'),
             keep_server=False, seconds=5, shot_specs=[], fps=30, master=False, cd_key=None)
 
