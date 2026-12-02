@@ -18,6 +18,9 @@
 //   scene the cameraman, visible and out of cutscene mode, stands at a place (as a spot) and its
 //         "event" runs on it at the roll: the module's own scripts (a cutscene) move the player and
 //         the camera, and nwn-director only records, for the shot's seconds
+//   actor a creature (director.py's "template", dir_act<n>) stands, walks and runs its "steps" in a
+//         loop from "at"; the camera circles it, follows it from the side, or watches the middle of
+//         its path ("camera": circle, side, fixed)
 //
 // Module variables (set by director.py):
 //   DIRECTOR_ONLOAD  string  the module's own OnModuleLoad script
@@ -511,6 +514,61 @@ void Dir_Keep(object oCam, object oWalker)
 }
 
 void Dir_DoShot(object oCam, int nShot);
+float Dir_SpotDir(json jShot, float fElapsed, float fSeconds);
+
+// An actor shot's creature, made from its resource (director.py's dir_act<n>) as an area's creature is loaded, so the
+// items it wears whole are worn. Plot and unnamed, so nothing in the area minds it and the client shows no name.
+object Dir_Actor(location lLoc, json jShot)
+{
+    object o = JsonToObject(TemplateToJson(Dir_ShotString(jShot, "template"), RESTYPE_UTC), lLoc);
+    SetName(o, " ");
+    SetPlotFlag(o, TRUE);
+    SetObjectUiDiscoveryMask(o, OBJECT_UI_DISCOVERY_NONE);
+    SetObjectVisibleDistance(o, 100.0);
+    AssignCommand(o, SetFacing(Dir_JsonFloat(jShot, "facing", 0.0)));
+    if (!GetIsObjectValid(o))
+        Dir_Log("actor: " + Dir_ShotString(jShot, "template") + " did not load");
+    return o;
+}
+
+// Mounts or dismounts an actor: its phenotype and tail (a horse is a tail under a mounted phenotype).
+void Dir_ActorLooks(object oActor, int nPhenotype, int nTail, string sMove)
+{
+    SetPhenoType(nPhenotype, oActor);
+    SetCreatureTailType(nTail, oActor);
+    Dir_Log("actor " + sMove + ": phenotype " + IntToString(nPhenotype) + ", tail " + IntToString(nTail));
+}
+
+// Queues an actor's steps (["stand", seconds], ["walk" | "run", [x, y]], ["mount" | "dismount", phenotype, tail]),
+// then itself again, so they loop until the cut destroys the actor.
+void Dir_ActorSteps(object oActor, object oArea, json jSteps)
+{
+    int n = JsonGetLength(jSteps);
+    int i;
+    for (i = 0; i < n; i++)
+    {
+        json j = JsonArrayGet(jSteps, i);
+        string sMove = JsonGetString(JsonArrayGet(j, 0));
+        if (sMove == "stand")
+            AssignCommand(oActor, ActionWait(JsonGetFloat(JsonArrayGet(j, 1))));
+        else if (sMove == "walk" || sMove == "run")
+            AssignCommand(oActor, ActionForceMoveToLocation(Dir_Point(oArea, JsonArrayGet(j, 1)), sMove == "run", 30.0));
+        else
+            AssignCommand(oActor, ActionDoCommand(Dir_ActorLooks(oActor, JsonGetInt(JsonArrayGet(j, 1)),
+                JsonGetInt(JsonArrayGet(j, 2)), sMove)));
+    }
+    AssignCommand(oActor, ActionDoCommand(Dir_ActorSteps(oActor, oArea, jSteps)));
+}
+
+// An actor shot's camera direction after fElapsed of fSeconds: one circle from its facing, or from the side of its
+// path (the camera looks across it, the path running left to right).
+float Dir_ActorDir(json jShot, float fElapsed, float fSeconds)
+{
+    if (Dir_ShotString(jShot, "camera") == "circle")
+        return Dir_SpotDir(jShot, fElapsed, fSeconds);
+    float fDir = Dir_JsonFloat(jShot, "facing", 0.0) + 90.0;
+    return fDir >= 360.0 ? fDir - 360.0 : fDir;
+}
 
 // A spot's event (a script: the module's, or the event's code compiled by director.py), run on
 // the tagged object, or on the walker standing at the point.
@@ -650,6 +708,7 @@ void Dir_Cut(object oCam, object oWalker, int nShot)
     }
     Dir_Pace(oCam, 0);
     Dir_Unlook(GetArea(oWalker));
+    DestroyObject(GetLocalObject(oWalker, "DIRECTOR_ACTOR"), 1.0);
     DestroyObject(oWalker, 1.0);
     DelayCommand(2.0, Dir_DoShot(oCam, nShot + 1));
 }
@@ -671,6 +730,19 @@ void Dir_Track(object oCam, object oWalker, int nShot, int bWalk, float fElapsed
     // A flight lasts its own time (its last key and a second to settle), and its camera moves are already scheduled.
     if (bFlight)
         fSeconds = Dir_JsonFloat(Dir_Shot(nShot), "seconds", fSeconds) + 1.0;
+    else if (Dir_ShotString(Dir_Shot(nShot), "kind") == "actor")
+    {
+        json jShot = Dir_Shot(nShot);
+        fSeconds = Dir_JsonFloat(jShot, "seconds", fSeconds);
+        Dir_Cam(oCam, Dir_ActorDir(jShot, fElapsed, fSeconds), Dir_JsonFloat(jShot, "distance", 6.0),
+            Dir_JsonFloat(jShot, "pitch", 75.0), CAMERA_TRANSITION_TYPE_MEDIUM);
+        Dir_Keep(oCam, Dir_ShotString(jShot, "camera") == "fixed" ? oWalker : GetLocalObject(oWalker, "DIRECTOR_ACTOR"));
+        if (fElapsed >= fSeconds)
+            Dir_Cut(oCam, oWalker, nShot);
+        else
+            DelayCommand(DIRECTOR_TICK, Dir_Track(oCam, oWalker, nShot, bWalk, fElapsed + DIRECTOR_TICK));
+        return;
+    }
     else if (Dir_ShotString(Dir_Shot(nShot), "kind") == "scene")
     {
         if (fElapsed >= fSeconds)
@@ -828,6 +900,15 @@ void Dir_Roll(object oCam, object oWalker, object oArea, int nShot)
         DelayCommand(0.5, Dir_Cam(oCam, GetFacing(oWalker), DIRECTOR_WALK_DIST, DIRECTOR_WALK_PITCH,
             CAMERA_TRANSITION_TYPE_SNAP));
     }
+    else if (Dir_ShotString(jShot, "kind") == "actor")
+    {
+        object oActor = GetLocalObject(oWalker, "DIRECTOR_ACTOR");
+        if (Dir_ShotString(jShot, "camera") != "fixed")
+            AttachCamera(oCam, oActor, FALSE);
+        DelayCommand(0.5, Dir_Cam(oCam, Dir_ActorDir(jShot, 0.0, 1.0), Dir_JsonFloat(jShot, "distance", 6.0),
+            Dir_JsonFloat(jShot, "pitch", 75.0), CAMERA_TRANSITION_TYPE_SNAP));
+        DelayCommand(1.5, Dir_ActorSteps(oActor, oArea, JsonObjectGet(jShot, "steps")));
+    }
     else
     {
         DelayCommand(0.5, Dir_Cam(oCam, Dir_SpotDir(jShot, 0.0, 1.0), DIRECTOR_SPOT_DIST, DIRECTOR_SPOT_PITCH, CAMERA_TRANSITION_TYPE_SNAP));
@@ -871,6 +952,12 @@ void Dir_DoShot(object oCam, int nShot)
     // A flight's carrier walks at creaturespeed.2da row 8 (DM_Fast), paced up or down from there (director.py).
     object oWalker = Dir_Walker(lStart, Dir_ShotString(jShot, "kind") == "flight" ? 8 : -1);
     Dir_LookWalker(oWalker, JsonObjectGet(jShot, "look"));
+    // An actor's walker marks the middle of its path, for a fixed camera.
+    if (Dir_ShotString(jShot, "kind") == "actor")
+    {
+        SetLocalObject(oWalker, "DIRECTOR_ACTOR", Dir_Actor(lStart, jShot));
+        AssignCommand(oWalker, JumpToLocation(Dir_Point(oArea, JsonObjectGet(jShot, "middle"))));
+    }
 
     // The cameraman goes too; changing area detaches the camera, so it is attached once the area
     // has loaded. Meanwhile it steps into every encounter so they spawn (a PC entering sets one

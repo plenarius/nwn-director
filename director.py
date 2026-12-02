@@ -498,6 +498,249 @@ def spot_shot(area, git, where_, event=None, scene=False):
     return shot
 
 
+# ---------------------------------------------------------------- actors
+
+# An actor shot: a character (a .bic, a creature blueprint, or the base game's commoner) with its looks changed as the
+# spec says, put in a small flat area (or at a place in an area of the module), standing, walking and running there in a
+# loop while the camera circles it, follows it from the side or watches from one place.
+ACTOR_KEYS = {'name', 'creature', 'area', 'appearance', 'gender', 'phenotype', 'head', 'body', 'armour', 'robe',
+              'cloak', 'tail', 'wings', 'moves', 'mounted', 'camera', 'distance', 'pitch', 'length', 'seconds'}
+ACTOR_MOVES = {'stand', 'walk', 'run', 'mount', 'dismount'}
+ACTOR_CAMERAS = ('circle', 'side', 'fixed')
+ACTOR_DEFAULT_MOVES = ['stand', 'walk', 'stand', 'run']
+# How long a "stand" holds (seconds), and the path an actor walks and runs up and down (metres).
+ACTOR_STAND = 3.0
+ACTOR_LENGTH = 12.0
+# The area nwn-director makes for actors: FLAT_SIZE by FLAT_SIZE tiles of FLAT_TILESET's tile FLAT_TILE, plain grass
+# with its four corners at height 0 (base game, tileset Rural), the actor's path across its middle from west to east.
+FLAT_AREA = 'dir_flat'
+FLAT_TILESET = 'ttr01'
+FLAT_TILE = 114
+FLAT_SIZE = 4
+# Body parts by the toolset's names and by their names in the models (as nwn-bake's scene characters name them): the
+# creature's field and the armour's. The creature's right foot really is ArmorPart_RFoot (the game's own field name).
+BODY_PARTS = {
+    ('rfoot', 'footr'): ('ArmorPart_RFoot', 'ArmorPart_RFoot'), ('lfoot', 'footl'): ('BodyPart_LFoot', 'ArmorPart_LFoot'),
+    ('rshin', 'shinr'): ('BodyPart_RShin', 'ArmorPart_RShin'), ('lshin', 'shinl'): ('BodyPart_LShin', 'ArmorPart_LShin'),
+    ('lthigh', 'legl'): ('BodyPart_LThigh', 'ArmorPart_LThigh'), ('rthigh', 'legr'): ('BodyPart_RThigh', 'ArmorPart_RThigh'),
+    ('pelvis',): ('BodyPart_Pelvis', 'ArmorPart_Pelvis'), ('torso', 'chest'): ('BodyPart_Torso', 'ArmorPart_Torso'),
+    ('belt',): ('BodyPart_Belt', 'ArmorPart_Belt'), ('neck',): ('BodyPart_Neck', 'ArmorPart_Neck'),
+    ('rfarm', 'forer'): ('BodyPart_RFArm', 'ArmorPart_RFArm'), ('lfarm', 'forel'): ('BodyPart_LFArm', 'ArmorPart_LFArm'),
+    ('rbicep', 'bicepr'): ('BodyPart_RBicep', 'ArmorPart_RBicep'),
+    ('lbicep', 'bicepl'): ('BodyPart_LBicep', 'ArmorPart_LBicep'),
+    ('rshoul', 'shor'): ('BodyPart_RShoul', 'ArmorPart_RShoul'), ('lshoul', 'shol'): ('BodyPart_LShoul', 'ArmorPart_LShoul'),
+    ('rhand', 'handr'): ('BodyPart_RHand', 'ArmorPart_RHand'), ('lhand', 'handl'): ('BodyPart_LHand', 'ArmorPart_LHand'),
+}
+# Equip_ItemList struct ids, and the base items made for an armour or a cloak the spec asks for.
+SLOT_CHEST, SLOT_CLOAK = 0x2, 0x40
+BASE_ARMOR, BASE_CLOAK = 16, 80
+# Armour proficiencies (feat.2da: heavy, light, medium): a creature lacking one may have its armour taken off.
+ARMOR_FEATS = (2, 3, 4)
+
+
+def body_part(name):
+    """(creature field, armour field) of a body part named as the toolset or the models name it; None if unknown."""
+    key = name.strip().lower()
+    return next((v for k, v in BODY_PARTS.items() if key in k), None)
+
+
+def load_actor(path):
+    """An actor shot's spec (README: Actors), checked. Dies on anything malformed."""
+    try:
+        with open(path) as f:
+            spec = json.load(f)
+    except (OSError, ValueError) as e:
+        die(f'--actor {path}: {e}')
+    if not isinstance(spec, dict):
+        die(f'--actor {path}: expected a JSON object')
+    unknown = sorted(set(spec) - ACTOR_KEYS)
+    if unknown:
+        die(f'--actor {path}: unknown keys {", ".join(unknown)} (README: Actors)')
+    ints = ('appearance', 'gender', 'phenotype', 'head', 'robe', 'cloak', 'tail', 'wings')
+    for k in ints:
+        if k in spec and (not isinstance(spec[k], int) or isinstance(spec[k], bool) or spec[k] < 0):
+            die(f'--actor {path}: {k} must be a whole number, 0 or more')
+    for k in ('body', 'armour'):
+        for part, n in spec.get(k, {}).items():
+            if not (part == 'robe' and k == 'armour') and not body_part(part):
+                die(f'--actor {path}: {k}: no body part named {part}')
+            if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n <= 255:
+                die(f'--actor {path}: {k}: {part} must be a part number, 0 to 255')
+    moves = spec.get('moves', ACTOR_DEFAULT_MOVES)
+    if not isinstance(moves, list) or not moves or any(m not in ACTOR_MOVES for m in moves):
+        die(f'--actor {path}: moves must be a list of {", ".join(sorted(ACTOR_MOVES))}')
+    if ('mount' in moves or 'dismount' in moves) and 'mounted' not in spec:
+        die(f'--actor {path}: mount and dismount need "mounted": {{"phenotype": 3, "tail": HORSE}}')
+    mounted = spec.get('mounted', {})
+    if not isinstance(mounted, dict) or set(mounted) - {'phenotype', 'tail'} or \
+            any(not isinstance(v, int) or isinstance(v, bool) or v < 0 for v in mounted.values()):
+        die(f'--actor {path}: mounted is {{"phenotype": N, "tail": N}}')
+    if spec.get('camera', 'circle') not in ACTOR_CAMERAS:
+        die(f'--actor {path}: camera is one of {", ".join(ACTOR_CAMERAS)}')
+    for k in ('distance', 'pitch', 'length', 'seconds'):
+        if k in spec and (not isinstance(spec[k], (int, float)) or isinstance(spec[k], bool) or spec[k] <= 0):
+            die(f'--actor {path}: {k} must be a number above 0')
+    if 'pitch' in spec and not 1 <= spec['pitch'] <= 89:
+        die(f'--actor {path}: pitch is 1 (straight down) to 89 (level)')
+    if 'creature' in spec:
+        spec['creature'] = os.path.join(os.path.dirname(os.path.abspath(path)), os.path.expanduser(spec['creature']))
+        if not os.path.isfile(spec['creature']):
+            die(f'--actor {path}: no file {spec["creature"]}')
+    spec.setdefault('name', os.path.splitext(os.path.basename(path))[0])
+    return spec
+
+
+def gff_field(data, field, kind, value):
+    """Set a top-level field of nwn_gff JSON, of the given type."""
+    data[field] = {'type': kind, 'value': value}
+
+
+def actor_item(slot, base, fields):
+    """An item struct worn in an Equip_ItemList slot: base item row base, with fields {name: (type, value)}."""
+    item = {'__struct_id': slot, 'BaseItem': {'type': 'int', 'value': base},
+            'Tag': {'type': 'cexostring', 'value': 'DIRECTOR_ITEM'},
+            'LocalizedName': {'type': 'cexolocstring', 'value': {'0': 'nwn-director'}},
+            'StackSize': {'type': 'word', 'value': 1}, 'Identified': {'type': 'byte', 'value': 1},
+            'PropertiesList': {'type': 'list', 'value': []}}
+    for name in ('Cloth1Color', 'Cloth2Color', 'Leather1Color', 'Leather2Color', 'Metal1Color', 'Metal2Color'):
+        item[name] = {'type': 'byte', 'value': 0}
+    for name, (kind, value) in fields.items():
+        item[name] = {'type': kind, 'value': value}
+    return item
+
+
+def actor_base(game, work, spec):
+    """The creature an actor starts from, as nwn_gff JSON: the spec's creature (a .bic, a .utc or nwn_gff's
+    .utc.json / .bic.json), else the base game's commoner (nw_commale)."""
+    path = spec.get('creature')
+    if not path:
+        run(['nwn_resman_extract', '--quiet', '--root', game, '--no-ovr', '-d', work, 'nw_commale.utc'])
+        path = os.path.join(work, 'nw_commale.utc')
+    if path.lower().endswith('.json'):
+        with open(path) as f:
+            return json.load(f)
+    return gff(path)
+
+
+def actor_creature(base, spec):
+    """The actor as nwn_gff JSON: base (a creature as nwn_gff JSON: a .bic, a blueprint, or the base game's
+    commoner) with the spec's looks over it, scriptless, its items whole in Equip_ItemList (JsonToObject loads them
+    as an area's creature carries them), and every armour proficiency, so no armour is taken off."""
+    c = json.loads(json.dumps(base))
+    c['__data_type'] = 'UTC '
+    for key in list(c):
+        if key.startswith('Script'):
+            c[key]['value'] = ''
+    gff_field(c, 'Tag', 'cexostring', 'DIRECTOR_ACTOR')
+    gff_field(c, 'Conversation', 'resref', '')
+    gff_field(c, 'IsPC', 'byte', 0)
+    gff_field(c, 'FactionID', 'word', 2)     # Commoner: nothing in the actor's own area minds it
+    for k, field, kind in (('appearance', 'Appearance_Type', 'word'), ('gender', 'Gender', 'byte'),
+                           ('phenotype', 'Phenotype', 'int'), ('head', 'Appearance_Head', 'byte'),
+                           ('tail', 'Tail_New', 'dword'), ('wings', 'Wings_New', 'dword')):
+        if k in spec:
+            gff_field(c, field, kind, spec[k])
+    for part, n in spec.get('body', {}).items():
+        gff_field(c, body_part(part)[0], 'byte', n)
+    feats = c.setdefault('FeatList', {'type': 'list', 'value': []})['value']
+    have = {f.get('Feat', {}).get('value') for f in feats}
+    feats.extend({'__struct_id': 1, 'Feat': {'type': 'word', 'value': f}} for f in ARMOR_FEATS if f not in have)
+    worn = c.setdefault('Equip_ItemList', {'type': 'list', 'value': []})['value']
+    armour = dict(spec.get('armour', {}))
+    if 'robe' in spec:
+        armour['robe'] = spec['robe']
+    if armour:
+        chest = next((i for i in worn if i.get('__struct_id') == SLOT_CHEST and 'BaseItem' in i), None)
+        if not chest:
+            worn[:] = [i for i in worn if i.get('__struct_id') != SLOT_CHEST]
+            # Every part bare skin (1) but the robe: the body shows where the spec names no part.
+            chest = actor_item(SLOT_CHEST, BASE_ARMOR, {f[1]: ('byte', 1) for f in BODY_PARTS.values()})
+            chest['ArmorPart_Robe'] = {'type': 'byte', 'value': 0}
+            worn.append(chest)
+        for part, n in armour.items():
+            field = 'ArmorPart_Robe' if part == 'robe' else body_part(part)[1]
+            chest[field] = {'type': 'byte', 'value': n}
+    if 'cloak' in spec:
+        worn[:] = [i for i in worn if i.get('__struct_id') != SLOT_CLOAK]
+        if spec['cloak']:
+            worn.append(actor_item(SLOT_CLOAK, BASE_CLOAK, {'ModelPart1': ('byte', spec['cloak'])}))
+    return c
+
+
+def flat_area(unpacked, resref=FLAT_AREA):
+    """Write a small flat area into an unpacked module: FLAT_SIZE by FLAT_SIZE tiles of plain grass, daylight, no
+    objects. Returns its path without extension."""
+    base = os.path.join(unpacked, resref)
+    tile = {'Tile_ID': ('int', FLAT_TILE), 'Tile_Orientation': ('int', 0), 'Tile_Height': ('int', 0),
+            'Tile_MainLight1': ('byte', 0), 'Tile_MainLight2': ('byte', 0), 'Tile_SrcLight1': ('byte', 0),
+            'Tile_SrcLight2': ('byte', 0), 'Tile_AnimLoop1': ('byte', 0), 'Tile_AnimLoop2': ('byte', 0),
+            'Tile_AnimLoop3': ('byte', 0)}
+    are = {'__data_type': 'ARE '}
+    for field, kind, value in (
+            ('ResRef', 'resref', resref), ('Tag', 'cexostring', resref.upper()), ('Tileset', 'resref', FLAT_TILESET),
+            ('Name', 'cexolocstring', {'0': 'nwn-director'}), ('Width', 'int', FLAT_SIZE), ('Height', 'int', FLAT_SIZE),
+            ('Flags', 'dword', 4), ('Version', 'dword', 18), ('ID', 'int', -1), ('Creator_ID', 'int', -1),
+            ('DayNightCycle', 'byte', 0), ('IsNight', 'byte', 0), ('LightingScheme', 'byte', 0),
+            ('SunAmbientColor', 'dword', 0x505050), ('SunDiffuseColor', 'dword', 0xc8c8c8), ('SunShadows', 'byte', 1),
+            ('SunFogAmount', 'byte', 0), ('SunFogColor', 'dword', 0), ('MoonAmbientColor', 'dword', 0x303030),
+            ('MoonDiffuseColor', 'dword', 0x505050), ('MoonShadows', 'byte', 0), ('MoonFogAmount', 'byte', 0),
+            ('MoonFogColor', 'dword', 0), ('ShadowOpacity', 'byte', 60), ('ChanceLightning', 'int', 0),
+            ('ChanceRain', 'int', 0), ('ChanceSnow', 'int', 0), ('WindPower', 'int', 0), ('SkyBox', 'byte', 0),
+            ('NoRest', 'byte', 1), ('PlayerVsPlayer', 'byte', 0), ('ModListenCheck', 'int', 0),
+            ('ModSpotCheck', 'int', 0), ('LoadScreenID', 'word', 0), ('OnEnter', 'resref', ''),
+            ('OnExit', 'resref', ''), ('OnHeartbeat', 'resref', ''), ('OnUserDefined', 'resref', '')):
+        gff_field(are, field, kind, value)
+    are['Tile_List'] = {'type': 'list', 'value': [
+        {'__struct_id': 1, **{k: {'type': t, 'value': v} for k, (t, v) in tile.items()}}
+        for _ in range(FLAT_SIZE * FLAT_SIZE)]}
+    props = {'__struct_id': 100, **{k: {'type': 'int', 'value': 0} for k in (
+        'AmbientSndDay', 'AmbientSndNight', 'AmbientSndDayVol', 'AmbientSndNitVol', 'EnvAudio', 'MusicBattle',
+        'MusicDay', 'MusicNight', 'MusicDelay')}}
+    git = {'__data_type': 'GIT ', 'AreaProperties': {'__struct_id': 100, 'type': 'struct', 'value': props}}
+    gic = {'__data_type': 'GIC '}
+    for name in ('Creature List', 'Door List', 'Encounter List', 'List', 'Placeable List', 'SoundList', 'StoreList',
+                 'TriggerList', 'WaypointList'):
+        git[name] = {'type': 'list', 'value': []}
+        gic[name] = {'type': 'list', 'value': []}
+    write_gff(are, base + '.are')
+    write_gff(git, base + '.git')
+    write_gff(gic, base + '.gic')
+    return base
+
+
+def actor_shot(area, git, spec, where_, template):
+    """An actor shot (DIRECTOR_SHOTS entry): template is the actor's creature resource in the module, where_ the
+    place it starts ("X,Y[/FACING]") with its path ahead of it, the way it faces (0 east, 90 north)."""
+    m = re.fullmatch(r'\s*(-?[0-9.]+)\s*,\s*(-?[0-9.]+)\s*(?:/\s*(-?[0-9.]+)\s*)?', where_)
+    if not m:
+        die(f'--actor {spec["name"]}: area must be AREA@X,Y or AREA@X,Y/FACING')
+    x, y = float(m.group(1)), float(m.group(2))
+    facing = float(m.group(3) or 0.0) % 360.0
+    length = float(spec.get('length', ACTOR_LENGTH))
+    end = [round(x + length * math.cos(math.radians(facing)), 2), round(y + length * math.sin(math.radians(facing)), 2)]
+    steps, at_end = [], False
+    for move in spec.get('moves', ACTOR_DEFAULT_MOVES):
+        if move in ('walk', 'run'):
+            at_end = not at_end
+            steps.append([move, end if at_end else [x, y]])
+        elif move == 'stand':
+            steps.append([move, ACTOR_STAND])
+        else:
+            looks = spec['mounted'] if move == 'mount' else {'phenotype': 0, 'tail': 0}
+            steps.append([move, looks.get('phenotype', 0), looks.get('tail', 0)])
+    # Back to the start before the moves repeat.
+    if at_end:
+        steps.append(['walk', [x, y]])
+    shot = {'name': unique_name(f'{area}-{spec["name"]}', ()), 'area': area, 'kind': 'actor', 'at': [x, y],
+            'facing': facing, 'template': template, 'steps': steps, 'camera': spec.get('camera', 'circle'),
+            'distance': float(spec.get('distance', 6.0)), 'pitch': float(spec.get('pitch', 75.0)),
+            'middle': [round((x + end[0]) / 2, 2), round((y + end[1]) / 2, 2)],
+            'encounters': encounters(git, [x, y])}
+    if 'seconds' in spec:
+        shot['seconds'] = float(spec['seconds'])
+    return shot
+
+
 # ---------------------------------------------------------------- flights
 
 # The flight's carrier runs at creaturespeed.2da row 8 (DM_Fast: 11 m/s running), slowed or sped up by up to 99% with
@@ -1089,7 +1332,8 @@ def prepare(args, game, work):
     log(f'unpacking {args.module}')
     unpack(args.module, unpacked)
     ours = [os.path.basename(f) for f in glob.glob(os.path.join(unpacked, 'dir_*.*'))
-            if re.fullmatch(r'dir_(load|ev\d+)\.ncs|dir_lk\d+\.are', os.path.basename(f))]
+            if re.fullmatch(r'dir_(load|ev\d+)\.ncs|dir_lk\d+\.are|dir_act\d+\.utc|dir_flat\.are',
+                            os.path.basename(f))]
     if ours:
         die(f'the module already has files named like nwn-director\'s: {", ".join(ours)}')
 
@@ -1104,13 +1348,26 @@ def prepare(args, game, work):
            for kind, _, spec, _ in args.shot_specs if kind == 'flight' and 'looks' in spec}
     consts = game_constants(game, work) if any(looks) or any(any(v) for v in own.values()) else {}
     copies = {}   # (area, look) -> the copy's resref
+    actors = 0
     for spec in args.shot_specs:
         kind, area, where_, event = spec
+        if kind == 'actor' and area is None:
+            if FLAT_AREA not in areas:
+                areas[FLAT_AREA] = flat_area(unpacked)
+                ifo.setdefault('Mod_Area_list', {'type': 'list', 'value': []})['value'].append(
+                    {'__struct_id': 6, 'Area_Name': {'type': 'resref', 'value': FLAT_AREA}})
+            area = FLAT_AREA
+            where_ = {**where_, 'area': f'{FLAT_AREA}@{FLAT_SIZE * 5 - ACTOR_LENGTH / 2},{FLAT_SIZE * 5}/0'}
         area = area_by_name(area, areas, tags)
         git = gff(areas[area] + '.git')
         if event:
             event = compile_event(game, unpacked, event, len(shots))
-        if kind == 'flight':
+        if kind == 'actor':
+            template = f'dir_act{actors}'
+            actors += 1
+            write_gff(actor_creature(actor_base(game, work, where_), where_), os.path.join(unpacked, template + '.utc'))
+            shot = actor_shot(area, git, where_, where_['area'].partition('@')[2], template)
+        elif kind == 'flight':
             shot = plan_flight({**where_, 'area': area}, git)
             if 'nightfall' in shot:
                 shot['hour'], shot['runInto'] = flight_clock(shot.pop('nightfall'), look_hours(ifo))
@@ -1381,7 +1638,8 @@ def prepare_client(args):
             log(f'{dst} is a folder of its own, not a link to {src}: the client loads what is in it')
         if os.path.exists(src) and not os.path.lexists(dst):
             os.symlink(os.path.realpath(src), dst)
-    settings = {**CLIENT_SETTINGS, **(STILLS_SETTINGS if args.stills else OFFSCREEN_SETTINGS if args.vglrun else {})}
+    cpu = args.stills or getattr(args, 'cpu', False)
+    settings = {**CLIENT_SETTINGS, **(STILLS_SETTINGS if cpu else OFFSCREEN_SETTINGS if args.vglrun else {})}
     if args.local:
         settings.update(LOCAL_SETTINGS)
         settings[('server.net', 'port')] = str(args.port)
@@ -1448,7 +1706,7 @@ def start_client(args, game, cdir, logfile):
     # joins it by itself: no Docker, no CD key check, no character to pick.
     cmd = ([shutil.which('wine') or 'wine'] if windows else []) + [binary, '-userdirectory', userdir] + (
         ['+TestNewModule', LOCAL_MODULE] if args.local else ['+connect', f'127.0.0.1:{args.port}'])
-    if args.stills:
+    if args.stills or getattr(args, 'cpu', False):
         # Drawn on the CPU (Mesa's llvmpipe), with no sound device.
         env.update(LIBGL_ALWAYS_SOFTWARE='1', GALLIUM_DRIVER='llvmpipe', __GLX_VENDOR_LIBRARY_NAME='mesa',
                    SDL_AUDIODRIVER='dummy', ALSOFT_DRIVERS='null')
@@ -1885,7 +2143,7 @@ def remove_server_files(image, work):
 def check_tools(args):
     tools = ([] if args.local else ['docker']) + ['nwn_erf', 'nwn_gff', 'nwn_script_comp', 'ffmpeg', 'xdotool'] + (
         ['wine', 'wineboot', 'winepath', 'wineserver'] if args.windows else [])
-    tools += ['Xvfb'] if args.stills or args.vglrun else ['xrandr']
+    tools += ['Xvfb'] if args.stills or getattr(args, 'cpu', False) or args.vglrun else ['xrandr']
     for tool in tools:
         if not shutil.which(tool):
             die(f'{tool} not found (README.md lists what is needed)')
@@ -1893,9 +2151,9 @@ def check_tools(args):
 
 def cmd_film(args):
     # Films off screen on the GPU when VirtualGL is there (README: Filming off screen), else on the desktop.
-    args.vglrun = None if args.stills or args.desktop else find_vglrun(args.vglrun)
+    args.vglrun = None if args.stills or args.cpu or args.desktop else find_vglrun(args.vglrun)
     args.sink = None
-    if not args.stills and not args.vglrun:
+    if not args.stills and not args.cpu and not args.vglrun:
         # A locked or sleeping screen is what would be recorded: keep the desktop awake while filming.
         if not os.environ.get('NWN_DIRECTOR_INHIBITED') and shutil.which('gnome-session-inhibit'):
             os.environ['NWN_DIRECTOR_INHIBITED'] = '1'
@@ -1933,7 +2191,7 @@ def cmd_film(args):
             slog = ServerLog()
             slog.wait_for(r'DIRECTOR: module loaded', 600)
 
-        if args.stills:
+        if args.stills or args.cpu:
             xvfb = start_display(STILLS_SIZE)
             how = ' (drawing on the CPU, in a virtual display)'
         elif args.vglrun:
@@ -1961,8 +2219,8 @@ def cmd_film(args):
             clients.append(start_client(args, game, cdir, logs[-1]))
 
         launch()
-        size = STILLS_SIZE if args.stills else FILM_SIZE if args.vglrun else screen_size()
-        offscreen = bool(args.stills or args.vglrun)
+        size = STILLS_SIZE if args.stills or args.cpu else FILM_SIZE if args.vglrun else screen_size()
+        offscreen = bool(args.stills or args.cpu or args.vglrun)
         if args.local:
             slog = ServerLog(os.path.join(cdir, 'logs', 'nwclientLog1.txt'), clients[-1])
         # (--local: no second try; its server, and its log, end with the client)
@@ -1973,7 +2231,9 @@ def cmd_film(args):
         else:
             # The longest shot: --seconds, or a flight's own length.
             longest = max([args.seconds] + [spec['keys'][-1]['t'] for kind, _, spec, _ in args.shot_specs
-                                             if kind == 'flight'])
+                                             if kind == 'flight'] +
+                          [spec['seconds'] for kind, _, spec, _ in args.shot_specs
+                           if kind == 'actor' and 'seconds' in spec])
             film_video(slog, out, size, longest, desktop=not offscreen, sink=args.sink, fps=args.fps,
                        master=args.master)
     finally:
@@ -2025,12 +2285,18 @@ def shot_specs(args):
     for path in args.flight:
         spec = load_flight(path)
         specs.append(('flight', spec['area'].strip(), spec, None))
+    for path in args.actor:
+        spec = load_actor(path)
+        area = spec['area'].partition('@')[0].strip() if 'area' in spec else None
+        if 'area' in spec and not area:
+            die(f'--actor {path}: area must be AREA@X,Y or AREA@X,Y/FACING')
+        specs.append(('actor', area, spec, None))
     if not specs:
-        die('nothing to film: give --areas, --spot, --event, --scene or --flight')
+        die('nothing to film: give --areas, --spot, --event, --scene, --flight or --actor')
     if args.stills < 0:
         die('--stills needs a number of stills')
-    if args.stills and (args.areas or args.event or args.scene or args.flight):
-        die('--stills takes spots only (--spot), not --areas, --event, --scene or --flight')
+    if args.stills and (args.areas or args.event or args.scene or args.flight or args.actor):
+        die('--stills takes spots only (--spot), not --areas, --event, --scene, --flight or --actor')
     return specs
 
 
@@ -2081,6 +2347,12 @@ def main():
     f.add_argument('--flight', action='append', default=[], metavar='FILE',
                    help='a camera flight: keyframes (where, how high, which way, pitch) in a JSON file, flown smoothly '
                         'in its own time (README: Flights) (repeatable)')
+    f.add_argument('--actor', action='append', default=[], metavar='FILE',
+                   help='a character standing, walking and running (mounted or not) in a small flat area, from the '
+                        'spec in FILE: README, Actors (repeatable)')
+    f.add_argument('--cpu', action='store_true',
+                   help='film in a virtual display of its own, drawing on the CPU: no GPU or desktop needed, at the '
+                        'few frames a second the CPU manages, at 960x540')
     f.add_argument('--fps', type=int, default=30,
                    help='frames a second the videos are recorded at, constant (30: smoother than 60 on a client that '
                         'draws 30 to 50)')
