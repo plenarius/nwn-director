@@ -4,6 +4,10 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **The camera log**: beside each still, `<name>-NN.camera.json` says where the client really had the camera (the eye,
+  its orientation and view angle, read from the client's memory) and where the walker it follows stands, for tools that
+  place cameras to check themselves ([README: The camera log](README.md#the-camera-log)). The `STILL` line in the
+  server log carries the server's side as JSON.
 - **`film --actor FILE`: a character standing, walking and running** in a small flat area of its own (or at a place in
   the module), mounted or on foot, with the cloak, robe, armour parts, tail or wings its spec gives, filmed from a
   circling, side or fixed camera ([README: Actors](README.md#actors)). `mount` and `dismount` moves switch its

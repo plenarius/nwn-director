@@ -61,6 +61,8 @@ of by playing. See [GUI shots](#gui-shots).
    turned and been saved (`<name>-00.png` ...), then turns to the next. Last comes a contact
    sheet of them all (`<name>-sheet.png`). On 48 cores, 12 stills take about 30 seconds after
    the area loads; on 4 busy cores, 8 stills of a town take about 3 minutes.
+   Beside each still, `<name>-NN.camera.json` says where the client really had the camera
+   ([The camera log](#the-camera-log)).
 
 ## Requirements
 
@@ -158,6 +160,36 @@ Options (`./director.py film --help` for all of them):
 | `--image IMAGE` | the server image, to match your client's version |
 | `--keep-server` | leave the server running afterwards (`docker logs nwn-director`) |
 | `--script-log` | log every script the server runs, to find what a module's scripts are doing |
+
+## The camera log
+
+Each still has a `<name>-NN.camera.json` beside it: where the game client really had the camera when the still was
+taken, for tools that place cameras to check themselves against. NWScript can set the camera but never read it, and the
+client works out the eye itself (the pivot's height above the creature it follows, collision), so the numbers come from
+two places: the **server** (the `STILL` line dir_load writes) and the **client's own memory**, read through
+`/proc/PID/mem` while the still is grabbed (the client is nwn-director's child, so no extra rights are needed).
+
+| Field | From | What |
+|---|---|---|
+| `still`, `shot`, `angle` | director.py | the still's file, its shot's name, and which of the N angles |
+| `server.area`, `server.area_tag` | server | the area's resref and tag |
+| `server.walker.position`, `.facing` | server | the invisible walker the camera follows (`GetPosition`, `GetFacing`). Not always the spot asked for: a spot off the walkmesh (a cliff, a wall) is moved to the nearest walkable place within 5 m |
+| `server.asked` | server | the camera dir_load asked for: `direction` (degrees, 0 east, 90 north), `distance` (m), `pitch` (degrees from straight down) |
+| `client.eye` | client | the eye, x y z in area metres, as drawn |
+| `client.orientation` | client | the camera's rotation, a quaternion w x y z; the camera looks down its own −z |
+| `client.fov`, `client.clip` | client | the view angle (degrees) and the near and far clip (m) |
+| `client.follow.target` | client | the client's copy of the walker's position |
+| `client.follow.offset` | client | the pivot's offset from it (x y z, m): the camera height, 1.0 or 1.25 m up so far |
+| `client.follow.distance`, `.yaw`, `.pitch` | client | the distance and angles the client is asked to keep; its yaw is the SetCameraFacing direction − 90 |
+| `client.unread` | client | why the camera couldn't be read (instead of the rest): a Windows client, another client build, no area yet |
+| `derived.looking`, `.looking_direction`, `.looking_pitch` | worked out | the way the camera looks, from `orientation` alone |
+| `derived.pivot`, `.distance`, `.direction`, `.pitch` | worked out | the pivot (`target` + `offset`), and the eye's distance and angles to it |
+| `derived.pulled_in` | worked out | `follow.distance` − `distance`: how far the client pulled the eye in (0 when nothing did) |
+| `moved` | worked out | how far the eye moved while the still was grabbed (m; read before and after) |
+
+The client's fields are read at offsets found in the Linux client's disassembly (8193.37, `CAMERA_LAYOUT` in
+director.py, which says where each comes from). The camera's and its behaviour's types are checked first, so a client
+build that keeps them elsewhere gives `client.unread`, never wrong numbers. The Windows client (`--windows`) isn't read.
 
 ## Looks
 
