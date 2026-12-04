@@ -41,7 +41,9 @@
 //
 // Lines in the server log tell director.py what to do:
 //   "DIRECTOR: ROLL <name>"  start recording <name>.mp4 (stills: start shot <name>)
-//   "DIRECTOR: STILL <n>"    stills: the camera is at angle n; save it, then count it
+//   "DIRECTOR: STILL <n> {}" stills: the camera is at angle n; save it, then count it. The JSON is the still as the
+//                            server has it, for director.py's camera log: the area, the walker the camera follows,
+//                            and the camera asked for
 //   "DIRECTOR: CUT"          stop recording
 //   "DIRECTOR: END"          all shots done
 //   "DIRECTOR: event ..."    an event ran
@@ -805,11 +807,23 @@ void Dir_Still(object oCam, object oWalker, int nShot, int nAngle)
         Dir_Cut(oCam, oWalker, nShot);
         return;
     }
-    Dir_Cam(oCam, Dir_SpotDir(Dir_Shot(nShot), IntToFloat(nAngle), IntToFloat(nStills)), DIRECTOR_SPOT_DIST,
-        DIRECTOR_SPOT_PITCH, CAMERA_TRANSITION_TYPE_SNAP);
+    float fDir = Dir_SpotDir(Dir_Shot(nShot), IntToFloat(nAngle), IntToFloat(nStills));
+    Dir_Cam(oCam, fDir, DIRECTOR_SPOT_DIST, DIRECTOR_SPOT_PITCH, CAMERA_TRANSITION_TYPE_SNAP);
     Dir_Keep(oCam, oWalker);
     SetLocalInt(oModule, "DIRECTOR_STILLS_ASKED", GetLocalInt(oModule, "DIRECTOR_STILLS_ASKED") + 1);
-    Dir_Log("STILL " + IntToString(nAngle));
+    object oArea = GetArea(oWalker);
+    vector v = GetPosition(oWalker);
+    json jWalker = JsonObjectSet(JsonObject(), "position",
+        JsonArrayInsert(JsonArrayInsert(JsonArrayInsert(JsonArray(), JsonFloat(v.x)), JsonFloat(v.y)), JsonFloat(v.z)));
+    jWalker = JsonObjectSet(jWalker, "facing", JsonFloat(GetFacing(oWalker)));
+    json jAsked = JsonObjectSet(JsonObject(), "direction", JsonFloat(fDir));
+    jAsked = JsonObjectSet(jAsked, "distance", JsonFloat(DIRECTOR_SPOT_DIST));
+    jAsked = JsonObjectSet(jAsked, "pitch", JsonFloat(DIRECTOR_SPOT_PITCH));
+    json jStill = JsonObjectSet(JsonObject(), "area", JsonString(GetResRef(oArea)));
+    jStill = JsonObjectSet(jStill, "area_tag", JsonString(GetTag(oArea)));
+    jStill = JsonObjectSet(jStill, "walker", jWalker);
+    jStill = JsonObjectSet(jStill, "asked", jAsked);
+    Dir_Log("STILL " + IntToString(nAngle) + " " + JsonDump(jStill));
     // The first angle's black lifts a little after it is asked for, so that director.py, reading the log, sees the
     // black even on a fast client.
     if (nAngle == 0)

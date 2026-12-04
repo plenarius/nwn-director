@@ -37,6 +37,7 @@ import re
 import shutil
 import signal
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -2071,10 +2072,204 @@ def markers(slog, quiet):
             return
 
 
-def take_stills(slog, out, db, client=None):
+# The client's camera, read from its memory while a still is taken (README: The camera log). NWScript can only set the
+# camera, never read it, and the client works out where the eye goes (the pivot's height, collision) by itself. The
+# client is nwn-director's own child, so its memory can be read (/proc/PID/mem). Where things are, from nwmain-linux's
+# disassembly (8193.37): g_pAppManager -> CClientExoApp (+0) -> CClientExoAppInternal (+0x8) -> CNWCModule (+0x30,
+# GetModule) -> its camera (+0xe8, GetModuleCamera), a Camera (NewCAurCamera makes one): eye +0xb0 (GetPosition),
+# orientation +0xbc (GetOrientation: w x y z, checked against the eye and pivot), view angle +0x4c4 (GetViewAngle),
+# near and far clip +0x4cc (GetClipDist); its behaviour +0x458 (Gob::GetBehavior, on its Gob at +0x8), a
+# CAurBehaviorCameraFollow while it follows a creature: the creature +0x20 (its position +0xa8), the pivot's offset
+# from it +0x3c, and the distance, yaw and pitch it keeps +0x48, +0x54, +0x5c (Message's "dist", "yaw", "pitch"). The
+# vtables are checked, so another build's layout gives no camera rather than wrong numbers.
+CAMERA_LAYOUT = {
+    'module': (0x8, 0x30, 0xe8), 'eye': 0xb0, 'orientation': 0xbc, 'fov': 0x4c4, 'clip': 0x4cc, 'behaviour': 0x458,
+    'target': 0x20, 'target_position': 0xa8, 'offset': 0x3c, 'distance': 0x48, 'yaw': 0x54, 'pitch': 0x5c,
+}
+CAMERA_SYMBOLS = {'app': 'g_pAppManager', 'camera_vtable': '_ZTV6Camera',
+                  'follow_vtable': '_ZTV24CAurBehaviorCameraFollow'}
+
+
+def elf_symbols(path, names):
+    """{name: address} of the named symbols in an ELF64 file's symbol table (nwmain-linux isn't stripped)."""
+    want, found = set(names), {}
+    with open(path, 'rb') as f:
+        data = f.read()
+    if data[:5] != b'\x7fELF\x02':
+        return found
+    shoff, = struct.unpack_from('<Q', data, 0x28)
+    shentsize, shnum = struct.unpack_from('<HH', data, 0x3a)
+    sections = [struct.unpack_from('<IIQQQQIIQQ', data, shoff + i * shentsize) for i in range(shnum)]
+    for _, kind, _, _, off, size, link, _, _, entsize in sections:
+        if kind != 2:   # SHT_SYMTAB
+            continue
+        stroff = sections[link][4]
+        for i in range(0, size, entsize or 24):
+            name, _, _, _, value, _ = struct.unpack_from('<IBBHQQ', data, off + i)
+            end = data.index(b'\0', stroff + name)
+            sym = data[stroff + name:end].decode('ascii', 'replace')
+            if sym in want:
+                found[sym] = value
+    return found
+
+
+class ClientMemory:
+    """Reads a running Linux client's memory: its symbols' run-time addresses (the binary is position independent)."""
+
+    def __init__(self, pid, binary):
+        self.pid = pid
+        real = os.path.realpath(binary)
+        self.base = None
+        with open(f'/proc/{pid}/maps') as maps:
+            for line in maps:
+                parts = line.split()
+                if len(parts) >= 6 and parts[2] == '00000000' and os.path.realpath(parts[5]) == real:
+                    self.base = int(parts[0].split('-')[0], 16)
+                    break
+        if self.base is None:
+            raise OSError(f'{binary} is not mapped in process {pid}')
+        self.symbols = {k: self.base + v for k, v in elf_symbols(binary, CAMERA_SYMBOLS.values()).items()}
+        self.mem = open(f'/proc/{pid}/mem', 'rb', buffering=0)
+
+    def read(self, address, size):
+        self.mem.seek(address)
+        return self.mem.read(size)
+
+    def pointer(self, address):
+        return struct.unpack('<Q', self.read(address, 8))[0]
+
+    def floats(self, address, n):
+        return list(struct.unpack(f'<{n}f', self.read(address, 4 * n)))
+
+    def close(self):
+        self.mem.close()
+
+
+def read_camera(memory, layout=CAMERA_LAYOUT):
+    """The client's camera as it is now (a camera log's 'client'), or raises OSError saying why it can't be read."""
+    sym = memory.symbols
+    missing = [n for n in CAMERA_SYMBOLS.values() if n not in sym]
+    if missing:
+        raise OSError('the client has no symbol ' + ', '.join(missing))
+    p = memory.pointer(memory.pointer(sym[CAMERA_SYMBOLS['app']]))
+    for step in layout['module']:
+        if not p:
+            raise OSError('the client has no module camera (not in an area)')
+        p = memory.pointer(p + step)
+    cam = p
+    vtable = memory.pointer(cam) if cam else 0
+    if vtable != sym[CAMERA_SYMBOLS['camera_vtable']] + 0x10:
+        raise OSError(f'the module camera is not where this client build keeps it (vtable {vtable - memory.base:#x})')
+    camera = {
+        'eye': memory.floats(cam + layout['eye'], 3),
+        'orientation': memory.floats(cam + layout['orientation'], 4),
+        'fov': memory.floats(cam + layout['fov'], 1)[0],
+        'clip': memory.floats(cam + layout['clip'], 2),
+    }
+    beh = memory.pointer(cam + layout['behaviour'])
+    if beh and memory.pointer(beh) == sym[CAMERA_SYMBOLS['follow_vtable']] + 0x10:
+        target = memory.pointer(beh + layout['target'])
+        camera['follow'] = {
+            'target': memory.floats(target + layout['target_position'], 3) if target else None,
+            'offset': memory.floats(beh + layout['offset'], 3),
+            'distance': memory.floats(beh + layout['distance'], 1)[0],
+            'yaw': memory.floats(beh + layout['yaw'], 1)[0],
+            'pitch': memory.floats(beh + layout['pitch'], 1)[0],
+        }
+    else:
+        camera['follow'] = None
+    return camera
+
+
+def open_client_memory(client, binary):
+    """A ClientMemory on the client's process, or a string saying why there is none."""
+    if client is None or binary is None:
+        return 'no Linux client of this run to read'
+    try:
+        return ClientMemory(client.pid, binary)
+    except OSError as e:
+        return f'the client could not be read: {e}'
+
+
+def client_camera(memory):
+    """read_camera, or {'unread': why}."""
+    if isinstance(memory, str):
+        return {'unread': memory}
+    try:
+        return read_camera(memory)
+    except (OSError, struct.error) as e:
+        return {'unread': str(e) or type(e).__name__}
+
+
+def parse_json(text):
+    try:
+        return json.loads(text) if text.strip() else None
+    except ValueError:
+        return None
+
+
+def camera_looking(orientation):
+    """The way the camera looks, a unit vector, from its orientation as the client keeps it (w, x, y, z): the camera
+    looks down its own -z, with its x to the right of the picture."""
+    w, x, y, z = orientation
+    return [-2 * (x * z + w * y), -2 * (y * z - w * x), -(1 - 2 * (x * x + y * y))]
+
+
+def camera_angles(v):
+    """(direction, pitch) of a vector as SetCameraFacing counts them: direction 0 east, 90 north (None straight up or
+    down); pitch from straight down."""
+    flat = math.hypot(v[0], v[1])
+    return (math.degrees(math.atan2(v[1], v[0])) % 360.0 if flat > 1e-6 else None,
+            math.degrees(math.atan2(flat, -v[2])))
+
+
+def camera_derived(camera):
+    """What follows from the client's camera (read_camera): the way it looks (from its orientation alone), and, while
+    it follows a creature, its pivot (the creature plus the offset), how far the eye is from it, the eye-to-pivot
+    direction and pitch, and how far the eye was pulled in from the distance asked for."""
+    if not camera.get('eye'):
+        return None
+    looking = camera_looking(camera['orientation'])
+    direction, pitch = camera_angles(looking)
+    derived = {'looking': looking, 'looking_direction': direction, 'looking_pitch': pitch}
+    follow = camera.get('follow')
+    if follow and follow.get('target'):
+        pivot = [t + o for t, o in zip(follow['target'], follow['offset'])]
+        to_pivot = [p - e for p, e in zip(pivot, camera['eye'])]
+        distance = math.sqrt(sum(c * c for c in to_pivot))
+        direction, pitch = camera_angles(to_pivot)
+        derived.update(pivot=pivot, distance=distance, direction=direction, pitch=pitch,
+                       pulled_in=follow['distance'] - distance)
+    return derived
+
+
+def camera_summary(record):
+    """A still's camera in a few words for the run's log: where the eye is, and how far from the pivot."""
+    eye, derived = (record.get('client') or {}).get('eye'), record.get('derived')
+    if not eye:
+        return ': camera not read (' + (record.get('client') or {}).get('unread', '?') + ')'
+    text = ': eye at ' + ','.join(f'{v:.2f}' for v in eye)
+    if derived:
+        text += f", {derived['distance']:.2f} m from the pivot"
+    return text
+
+
+def camera_record(still, shot, angle, server, camera, before=None):
+    """A still's camera log (<still>.camera.json; README: The camera log): the server's facts (the STILL line's JSON),
+    the client's camera as read just after the still was grabbed, and what follows from it. moved: how far the eye
+    moved while the still was grabbed (from before, read just before it)."""
+    record = {'still': still, 'shot': shot, 'angle': angle, 'server': server, 'client': camera,
+              'derived': camera_derived(camera) if 'unread' not in camera else None}
+    if before and before.get('eye') and camera.get('eye'):
+        record['moved'] = math.dist(before['eye'], camera['eye'])
+    return record
+
+
+def take_stills(slog, out, db, client=None, binary=None):
     """Save every still the server asks for (STILL n) as out/<shot>-NN.png, counting each in db so the server turns
-    to the next angle, and a contact sheet per shot (<shot>-sheet.png). Returns the sheets."""
-    name, stills, previous, sheets = '', [], None, []
+    to the next angle, with the client's camera beside it (<shot>-NN.camera.json; binary: the Linux client's, to read
+    it by), and a contact sheet per shot (<shot>-sheet.png). Returns the sheets."""
+    name, stills, previous, sheets, memory = '', [], None, [], None
     # The longest wait between markers is a slow client loading an area.
     for what, rest in markers(slog, 600):
         if what == 'ROLL':
@@ -2083,20 +2278,30 @@ def take_stills(slog, out, db, client=None):
         elif what == 'STILL':
             if client and client.poll() is not None:
                 die(f'the game client stopped (exit {client.returncode}); see {out}/client.log')
+            angle, _, server = rest.partition(' ')
             # The first still waits for the client to load the area. The server holds each angle for up to 600 s:
             # a slow client gets most of that, rather than saving the last angle again.
             if not wait_for_angle(STILL_WAIT, previous if stills else None):
-                log(f'  angle {rest}: the picture did not settle; saved as it was')
-            path = os.path.join(out, f'{name}-{int(rest):02d}.png')
+                log(f'  angle {angle}: the picture did not settle; saved as it was')
+            path = os.path.join(out, f'{name}-{int(angle):02d}.png')
+            if memory is None:
+                memory = open_client_memory(client, binary)
+            before = client_camera(memory)
             previous = grab(path)   # the server holds this angle until the count below goes up
+            after = client_camera(memory)
             stills.append(path)
+            record = camera_record(os.path.basename(path), name, int(angle), parse_json(server), after, before)
+            with open(os.path.splitext(path)[0] + '.camera.json', 'w') as f:
+                json.dump(record, f, indent=1)
             with sqlite3.connect(db, timeout=30) as conn:
                 conn.execute('UPDATE stills SET n = n + 1')
-            log(f'  still {rest}')
+            log(f'  still {angle}' + camera_summary(record))
         elif what == 'CUT' and stills:
             # -sheet: a spot's name can end in two digits (its y), as the stills do (-NN).
             sheets.append(os.path.join(out, name + '-sheet.png'))
             contact_sheet(stills, sheets[-1])
+    if isinstance(memory, ClientMemory):
+        memory.close()
     return sheets
 
 
@@ -2227,7 +2432,7 @@ def cmd_film(args):
         log_in(slog, size, screenshot=os.path.join(out, 'no-cameraman.png') if offscreen else None,
                raise_window=not offscreen, restart=None if args.local else launch)
         if args.stills:
-            take_stills(slog, out, db, clients[-1])
+            take_stills(slog, out, db, clients[-1], None if args.windows else client_binary(game))
         else:
             # The longest shot: --seconds, or a flight's own length.
             longest = max([args.seconds] + [spec['keys'][-1]['t'] for kind, _, spec, _ in args.shot_specs

@@ -1133,3 +1133,180 @@ class FilmCleanup(unittest.TestCase):
         self.assertIsInstance(failed, OSError)
         self.assertEqual(calls['docker'], [])
         self.assertEqual(work, [])
+
+
+def tiny_elf(symbols):
+    """An ELF64 file with only a symbol table (null, .symtab, .strtab sections), as elf_symbols reads it."""
+    import struct
+    strtab, syms = b'\0', [b'\0' * 24]
+    for name, value in symbols.items():
+        syms.append(struct.pack('<IBBHQQ', len(strtab), 0x11, 0, 1, value, 8))
+        strtab += name.encode() + b'\0'
+    symtab = b''.join(syms)
+    header = bytearray(64)
+    header[:5] = b'\x7fELF\x02'
+    sym_off, str_off = 64, 64 + len(symtab)
+    shoff = str_off + len(strtab)
+    struct.pack_into('<Q', header, 0x28, shoff)
+    struct.pack_into('<HH', header, 0x3a, 64, 3)
+    sections = [bytes(64),
+                struct.pack('<IIQQQQIIQQ', 0, 2, 0, 0, sym_off, len(symtab), 2, 0, 8, 24),
+                struct.pack('<IIQQQQIIQQ', 0, 3, 0, 0, str_off, len(strtab), 0, 0, 1, 0)]
+    return bytes(header) + symtab + strtab + b''.join(sections)
+
+
+class FakeMemory:
+    """A client's memory as read_camera sees it: pointers and floats at made-up addresses."""
+
+    def __init__(self, base=0x10000000):
+        import struct
+        self.struct, self.base, self.bytes = struct, base, {}
+        self.symbols = {'g_pAppManager': base + 0x100, '_ZTV6Camera': base + 0x200,
+                        '_ZTV24CAurBehaviorCameraFollow': base + 0x300}
+
+    def put_pointer(self, address, value):
+        self.bytes[address] = self.struct.pack('<Q', value)
+
+    def put_floats(self, address, values):
+        for i, v in enumerate(values):
+            self.bytes[address + 4 * i] = self.struct.pack('<f', v)
+
+    def pointer(self, address):
+        return self.struct.unpack('<Q', self.bytes.get(address, bytes(8)))[0]
+
+    def floats(self, address, n):
+        return [self.struct.unpack('<f', self.bytes.get(address + 4 * i, bytes(4)))[0] for i in range(n)]
+
+
+def client_with_camera(follow=True):
+    m, L = FakeMemory(), d.CAMERA_LAYOUT
+    app, exo, internal, module, cam, beh, walker = 0x20000000, 0x21000000, 0x22000000, 0x23000000, 0x24000000, \
+        0x25000000, 0x26000000
+    m.put_pointer(m.symbols['g_pAppManager'], app)
+    m.put_pointer(app, exo)
+    m.put_pointer(exo + L['module'][0], internal)
+    m.put_pointer(internal + L['module'][1], module)
+    m.put_pointer(module + L['module'][2], cam)
+    m.put_pointer(cam, m.symbols['_ZTV6Camera'] + 0x10)
+    m.put_floats(cam + L['eye'], [10.0, 20.0, 9.0])
+    m.put_floats(cam + L['orientation'], [1.0, 0.0, 0.0, 0.0])   # no turn: looking straight down
+    m.put_floats(cam + L['fov'], [50.0])
+    m.put_floats(cam + L['clip'], [0.25, 100.0])
+    m.put_pointer(cam + L['behaviour'], beh)
+    m.put_pointer(beh, m.symbols['_ZTV24CAurBehaviorCameraFollow'] + (0x10 if follow else 0x40))
+    m.put_pointer(beh + L['target'], walker)
+    m.put_floats(walker + L['target_position'], [14.0, 20.0, 5.0])
+    m.put_floats(beh + L['offset'], [0.0, 0.0, 1.0])
+    m.put_floats(beh + L['distance'], [9.0])
+    m.put_floats(beh + L['yaw'], [180.0])
+    m.put_floats(beh + L['pitch'], [45.0])
+    return m
+
+
+class CameraLog(unittest.TestCase):
+    """The camera log (<still>.camera.json): the client's camera read from its memory, and the record written."""
+
+    def test_elf_symbols(self):
+        with tempfile.TemporaryDirectory() as t:
+            path = os.path.join(t, 'nwmain-linux')
+            with open(path, 'wb') as f:
+                f.write(tiny_elf({'g_pAppManager': 0x18b9698, '_ZTV6Camera': 0x186d740, 'other': 1}))
+            self.assertEqual(d.elf_symbols(path, ['g_pAppManager', '_ZTV6Camera', 'missing']),
+                             {'g_pAppManager': 0x18b9698, '_ZTV6Camera': 0x186d740})
+            with open(path, 'wb') as f:
+                f.write(b'MZ not an elf')
+            self.assertEqual(d.elf_symbols(path, ['g_pAppManager']), {})
+
+    def test_read_camera(self):
+        cam = d.read_camera(client_with_camera())
+        self.assertEqual(cam['eye'], [10.0, 20.0, 9.0])
+        self.assertEqual(cam['orientation'], [1.0, 0.0, 0.0, 0.0])
+        self.assertEqual(cam['fov'], 50.0)
+        self.assertAlmostEqual(cam['clip'][0], 0.25)
+        self.assertEqual(cam['follow'], {'target': [14.0, 20.0, 5.0], 'offset': [0.0, 0.0, 1.0], 'distance': 9.0,
+                                         'yaw': 180.0, 'pitch': 45.0})
+
+    def test_another_behaviour_is_no_follow(self):
+        self.assertIsNone(d.read_camera(client_with_camera(follow=False))['follow'])
+
+    def test_another_build_is_not_read(self):
+        m = client_with_camera()
+        m.symbols['_ZTV6Camera'] += 8   # the camera's vtable isn't this build's
+        with self.assertRaises(OSError):
+            d.read_camera(m)
+        del m.symbols['g_pAppManager']
+        with self.assertRaisesRegex(OSError, 'no symbol g_pAppManager'):
+            d.read_camera(m)
+        self.assertIn('unread', d.client_camera(m))
+        self.assertEqual(d.client_camera('a Windows client'), {'unread': 'a Windows client'})
+
+    def test_no_module_yet(self):
+        m = client_with_camera()
+        m.put_pointer(0x22000000 + d.CAMERA_LAYOUT['module'][1], 0)
+        with self.assertRaisesRegex(OSError, 'not in an area'):
+            d.read_camera(m)
+
+    def test_derived(self):
+        # The eye 4 m west of and 3 m above the pivot (the walker at 14,20,5 plus 1 m up): 5 m from it, looking east,
+        # pitched 53.13 degrees from straight down; asked for 9 m, so pulled in 4.
+        der = d.camera_derived(d.read_camera(client_with_camera()))
+        self.assertEqual(der['pivot'], [14.0, 20.0, 6.0])
+        self.assertAlmostEqual(der['distance'], 5.0)
+        self.assertAlmostEqual(der['direction'], 0.0)
+        self.assertAlmostEqual(der['pitch'], math.degrees(math.atan2(4, 3)))
+        self.assertAlmostEqual(der['pulled_in'], 4.0)
+        self.assertEqual(der['looking'], [0.0, 0.0, -1.0])
+        self.assertIsNone(der['looking_direction'])
+        self.assertAlmostEqual(der['looking_pitch'], 0.0)
+        alone = d.camera_derived({'eye': [0, 0, 0], 'orientation': [1, 0, 0, 0], 'follow': None})
+        self.assertEqual(set(alone), {'looking', 'looking_direction', 'looking_pitch'})
+        self.assertIsNone(d.camera_derived({'unread': 'why'}))
+
+    def test_looking_from_a_real_client(self):
+        # Orientations read from the client (8193.37) at stills asked for direction 45, 135 and 225 at pitch 68 (its
+        # eye looked straight at the pivot each time).
+        for q, direction in (([0.765931, 0.516627, -0.213994, -0.317259], 45.0),
+                             ([0.765931, 0.516627, 0.213994, 0.317259], 135.0),
+                             ([0.317259, 0.213994, 0.516627, 0.765931], 225.0)):
+            looking = d.camera_looking(q)
+            self.assertAlmostEqual(math.hypot(*looking), 1.0, places=4)
+            got, pitch = d.camera_angles(looking)
+            self.assertAlmostEqual(got, direction, places=1)
+            self.assertAlmostEqual(pitch, 68.0, places=1)
+
+    def test_record_is_json(self):
+        server = {'area': 'cliffs3', 'walker': {'position': [14.0, 20.0, 5.0], 'facing': 0.0},
+                  'asked': {'direction': 0.0, 'distance': 9.0, 'pitch': 68.0}}
+        cam = d.read_camera(client_with_camera())
+        before = dict(cam, eye=[10.0, 20.0, 8.0])
+        rec = json.loads(json.dumps(d.camera_record('a-00.png', 'a', 0, server, cam, before)))
+        self.assertEqual(set(rec), {'still', 'shot', 'angle', 'server', 'client', 'derived', 'moved'})
+        self.assertEqual(rec['server'], server)
+        self.assertAlmostEqual(rec['moved'], 1.0)
+        self.assertIn('5.00 m from the pivot', d.camera_summary(rec))
+        unread = d.camera_record('a-00.png', 'a', 0, None, {'unread': 'why'})
+        self.assertIsNone(unread['derived'])
+        self.assertIn('not read (why)', d.camera_summary(unread))
+
+    def test_still_line(self):
+        self.assertEqual(d.parse_json(''), None)
+        self.assertEqual(d.parse_json('{"area":"x"}'), {'area': 'x'})
+        self.assertEqual(d.parse_json('{broken'), None)
+
+    def test_take_stills_writes_a_log_per_still(self):
+        line = 'DIRECTOR: STILL 0 {"area":"cliffs3","walker":{"position":[14.0,20.0,5.0],"facing":0.0}}'
+        slog = ServerLogLines.log(None, 'DIRECTOR: ROLL cliffs3-45-57', line, 'DIRECTOR: CUT', 'DIRECTOR: END')
+        with tempfile.TemporaryDirectory() as t:
+            db = d.stills_db(t)
+            with mock.patch.object(d, 'wait_for_angle', return_value=True), \
+                    mock.patch.object(d, 'grab', return_value=b''), \
+                    mock.patch.object(d, 'contact_sheet'), mock.patch.object(d, 'log'), \
+                    mock.patch.object(d, 'open_client_memory', return_value=client_with_camera()):
+                d.take_stills(slog, t, db)
+            with open(os.path.join(t, 'cliffs3-45-57-00.camera.json')) as f:
+                rec = json.load(f)
+        self.assertEqual(rec['still'], 'cliffs3-45-57-00.png')
+        self.assertEqual(rec['server']['area'], 'cliffs3')
+        self.assertEqual(rec['client']['eye'], [10.0, 20.0, 9.0])
+        self.assertAlmostEqual(rec['derived']['distance'], 5.0)
+        self.assertEqual(rec['moved'], 0.0)
