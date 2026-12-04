@@ -4,6 +4,11 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **A spot's camera turns round exactly the point asked for** (or, off the walkmesh, the walkable point dir_load
+  picks): it follows an invisible placeable there instead of the walker, which the server moved up to a metre to where
+  a creature fits. The camera log gives it as `server.pivot`.
+- **The pivot is 1.0 m up in every shot but flights**: a run's first shot, or a shot whose height was set before its
+  camera was attached, had it 1.25 m.
 - **The camera log**: beside each still, `<name>-NN.camera.json` says where the client really had the camera (the eye,
   its orientation and view angle, read from the client's memory) and where the walker it follows stands, for tools that
   place cameras to check themselves ([README: The camera log](README.md#the-camera-log)). The `STILL` line in the

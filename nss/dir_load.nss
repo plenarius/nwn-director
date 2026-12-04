@@ -58,6 +58,7 @@ const float DIRECTOR_WALK_PITCH = 78.0;
 const float DIRECTOR_SPOT_DIST = 9.0;
 const float DIRECTOR_SPOT_PITCH = 68.0;
 const float DIRECTOR_EVENT_DELAY = 3.0;     // seconds into a spot before its event runs
+const float DIRECTOR_PIVOT_HEIGHT = 1.0;    // metres above the walker or pivot the camera turns round (not flights)
 
 void Dir_Log(string sMsg)
 {
@@ -711,6 +712,7 @@ void Dir_Cut(object oCam, object oWalker, int nShot)
     Dir_Pace(oCam, 0);
     Dir_Unlook(GetArea(oWalker));
     DestroyObject(GetLocalObject(oWalker, "DIRECTOR_ACTOR"), 1.0);
+    DestroyObject(GetLocalObject(oWalker, "DIRECTOR_PIVOT"), 1.0);
     DestroyObject(oWalker, 1.0);
     DelayCommand(2.0, Dir_DoShot(oCam, nShot + 1));
 }
@@ -822,6 +824,13 @@ void Dir_Still(object oCam, object oWalker, int nShot, int nAngle)
     json jStill = JsonObjectSet(JsonObject(), "area", JsonString(GetResRef(oArea)));
     jStill = JsonObjectSet(jStill, "area_tag", JsonString(GetTag(oArea)));
     jStill = JsonObjectSet(jStill, "walker", jWalker);
+    object oPivot = GetLocalObject(oWalker, "DIRECTOR_PIVOT");
+    if (GetIsObjectValid(oPivot))
+    {
+        v = GetPosition(oPivot);
+        jStill = JsonObjectSet(jStill, "pivot",
+            JsonArrayInsert(JsonArrayInsert(JsonArrayInsert(JsonArray(), JsonFloat(v.x)), JsonFloat(v.y)), JsonFloat(v.z)));
+    }
     jStill = JsonObjectSet(jStill, "asked", jAsked);
     Dir_Log("STILL " + IntToString(nAngle) + " " + JsonDump(jStill));
     // The first angle's black lifts a little after it is asked for, so that director.py, reading the log, sees the
@@ -876,7 +885,17 @@ void Dir_Roll(object oCam, object oWalker, object oArea, int nShot)
     SetCameraFlags(oCam, (bFlight ? CAMERA_FLAG_DISABLE_COLLISION : CAMERA_FLAG_ENABLE_COLLISION)
         | CAMERA_FLAG_DISABLE_SHAKE | CAMERA_FLAG_DISABLE_SCROLL | CAMERA_FLAG_DISABLE_TURN | CAMERA_FLAG_DISABLE_TILT
         | CAMERA_FLAG_DISABLE_ZOOM);
-    AttachCamera(oCam, oWalker, FALSE);
+    // A spot's camera follows its pivot, exactly where dir_load put it: the server moves a creature off the edge of
+    // the walkmesh by up to a metre (a placeable stays put), and tools placing cameras need to know where it is.
+    object oPivot = GetLocalObject(oWalker, "DIRECTOR_PIVOT");
+    AttachCamera(oCam, GetIsObjectValid(oPivot) ? oPivot : oWalker, FALSE);
+    // The pivot's height, set now and again before the roll: left at the default, or set only before the camera
+    // was attached, some shots had it 1.25 m up and others 1.0 m (as a flight's first pivot, below).
+    if (!bFlight)
+    {
+        SetCameraHeight(oCam, DIRECTOR_PIVOT_HEIGHT);
+        DelayCommand(1.0, SetCameraHeight(oCam, DIRECTOR_PIVOT_HEIGHT));
+    }
 
     if (bFlight)
     {
@@ -966,6 +985,12 @@ void Dir_DoShot(object oCam, int nShot)
     // A flight's carrier walks at creaturespeed.2da row 8 (DM_Fast), paced up or down from there (director.py).
     object oWalker = Dir_Walker(lStart, Dir_ShotString(jShot, "kind") == "flight" ? 8 : -1);
     Dir_LookWalker(oWalker, JsonObjectGet(jShot, "look"));
+    if (Dir_ShotString(jShot, "kind") == "spot")
+    {
+        object oPivot = CreateObject(OBJECT_TYPE_PLACEABLE, "plc_invisobj", lStart, FALSE, "DIRECTOR_PIVOT");
+        SetObjectVisibleDistance(oPivot, 100.0);
+        SetLocalObject(oWalker, "DIRECTOR_PIVOT", oPivot);
+    }
     // An actor's walker marks the middle of its path, for a fixed camera.
     if (Dir_ShotString(jShot, "kind") == "actor")
     {
