@@ -61,6 +61,9 @@ of by playing. See [GUI shots](#gui-shots).
    turned and been saved (`<name>-00.png` ...), then turns to the next. Last comes a contact
    sheet of them all (`<name>-sheet.png`). On 48 cores, 12 stills take about 30 seconds after
    the area loads; on 4 busy cores, 8 stills of a town take about 3 minutes.
+   A spot's camera is 9 m from a point 1 m over the spot, 68 degrees from straight down: its eye is about 4.4 m over
+   the spot's ground and 8.3 m out. `--eye` and `--distance` put it elsewhere ([Camera height](#camera-height)).
+   A flight's stills are taken along it, from its first key to its last ([Stills along a flight](#stills-along-a-flight)).
    Beside each still, `<name>-NN.camera.json` says where the client really had the camera
    ([The camera log](#the-camera-log)).
 
@@ -70,7 +73,7 @@ of by playing. See [GUI shots](#gui-shots).
   **Xvfb** ([Filming off screen](#filming-off-screen)). Without VirtualGL (or with `--desktop`), an
   X11 desktop (recording uses `x11grab`), unlocked while it films; it keeps the desktop from idling
   into the lock screen while it runs (GNOME). For `--stills`, no desktop and no GPU: **Xvfb** and
-  Mesa's software renderer (llvmpipe).
+  Mesa's software renderer (llvmpipe). For `--slow`: **libfaketime** (the `faketime` package).
 - **NWN:EE** (Steam, GOG or Beamdog), and the module's haks and TLK in your user folder (or
   give their folders).
 - **Docker**, to run the server (`ghcr.io/urothis/nwserver`, the community server image). The
@@ -138,7 +141,10 @@ Options (`./director.py film --help` for all of them):
 | `--cpu` | film in a virtual display of its own, drawing on the CPU at 960x540: no GPU or desktop, a few frames a second |
 | `--fps N` | frames a second the videos are recorded at, constant (default 30) |
 | `--master` | record losslessly (4:4:4, uncompressed sound), then make each video a ProRes 422 HQ `.mov`, to edit, and a high-quality `.mp4`, to watch, once every shot is recorded |
-| `--stills N` | spots as N stills and a contact sheet instead of a video, drawn on the CPU in a virtual display (spots only) |
+| `--stills N` | spots as N stills and a contact sheet instead of a video, drawn on the CPU in a virtual display; flights as N stills along the flight ([Stills along a flight](#stills-along-a-flight)) |
+| `--eye M[,M...]`, `--distance M[,M...]` | a spot's camera M metres over the spot's ground and M metres from it ([Camera height](#camera-height)); a list films each spot once per pair |
+| `--no-fog` | no fog in any shot (a look's too), and the far clip out to 1000 m |
+| `--slow FACTOR` | run the game on a slowed clock (0.1: ten times slower) for a video whose every frame is drawn, played at game speed ([A slowed clock](#a-slowed-clock)) |
 | `--look LOOK,LOOK` | film every shot once in each of these [looks](#looks) (`none`: as without one) |
 | `--looks FILE` | another looks file instead of [looks.json](looks.json) |
 | `--sky LOOK=ROW` | film LOOK under `skyboxes.2da` row ROW instead of its own sky (repeatable) |
@@ -191,6 +197,61 @@ two places: the **server** (the `STILL` line dir_load writes) and the **client's
 The client's fields are read at offsets found in the Linux client's disassembly (8193.37, `CAMERA_LAYOUT` in
 director.py, which says where each comes from). The camera's and its behaviour's types are checked first, so a client
 build that keeps them elsewhere gives `client.unread`, never wrong numbers. The Windows client (`--windows`) isn't read.
+
+## Camera height
+
+`--eye` puts a spot's camera that many metres over the spot's ground, and `--distance` that many metres from the spot
+across the ground, for stills and videos alike (events too). The camera looks at a point 1 m over the spot, as it
+always does; from an eye lower than that, it looks level. Either alone keeps the other's default (4.4 and 8.3 m).
+Each takes a list, paired in order (a single value goes with each of the other's), and each spot is filmed once per
+pair, its name ending in the pair (`-eye1p7-d6`):
+
+```sh
+# Each spot from standing eye level and from 30 m up, in one run.
+./director.py film mymodule.mod --local --stills 4 --spot myarea@40,60 --eye 1.7,30 --distance 6,20
+```
+
+The camera is at most 40 m from the point it looks at (the game's limit as nwn-director sets it), so `--eye 30
+--distance 20` (35 m) is about as high as it goes. Its collision with the ground and walls stays on: on rough
+ground, a camera near the ground may be pulled in a little (`derived.pulled_in` in [the camera log](#the-camera-log)).
+Checked with the camera log: `--eye 1.7 --distance 6` put the eye 1.70 m over the spot's ground and 6.0 m out, and
+`--eye 30 --distance 20` 30.0 m up and 20.0 m out.
+
+## No fog
+
+`--no-fog` films every shot with the area's fog off (its sun and moon fog amounts 0, and 0 again after a look sets
+its own) and its far clip (the area's fog clip distance, 45 m unless the area sets it) out to 1000 m, so distant
+ground is drawn as ground rather than fading into the fog colour, which can look like water. Checked in a forest
+under the `misty-dawn` look: the white fog and the far clip were gone, and from 30 m up the ground reached the edges
+of the picture where it had stopped at the sky.
+
+## A slowed clock
+
+A client drawing on the CPU (`--cpu`) draws about 5 frames a second, too few to judge moving textures, water or
+particles. `--slow FACTOR` runs the game on a clock slowed to FACTOR of real time (`--slow 0.1`: ten times slower)
+and records it so that the video plays at game speed: with every frame the client draws a new step of the game, 10
+times as many frames to a game second.
+
+```sh
+./director.py film mymodule.mod --local --cpu --slow 0.1 --spot myarea@40,60 --seconds 10
+```
+
+- **How:** the game client has no setting for its clock's speed, so its process runs under
+  [libfaketime](https://github.com/wolfcw/libfaketime), whose clocks run at FACTOR of real time. With `--local` the
+  module's server is in the same process, on the same clock, so scripts, the camera's moves, creatures, emitters
+  and shaders' time (`worldtimerTimeOfDay`) all slow together. Without `--local` the server, on real time, would run
+  ahead of the client: `--slow` needs `--local`.
+- **The recording** grabs the screen `--fps × FACTOR` times a real second and gives each grab 1/`--fps` of a second
+  in the video: a 10 s shot at `--slow 0.1` takes about 100 s to film and gives a 10 s video. There is no sound (it
+  would be slowed too).
+- **The client's frame limiter is off** (it counts in game time: `--cpu`'s 10 frames a second were one a real second
+  at `--slow 0.1`), and texture animations are on (`--cpu` turns them off).
+- **Measured** at `--slow 0.1` with `--cpu`, an 8 s circle round a spot: 211 of 248 frames new, against 55 of 259
+  without; filming took about 10 times as long, and the client used all the cores it could.
+- **A heavier scene** draws fewer frames: a waterfall flown past at `--slow 0.1` had a new frame every 2 or 3 in
+  the video (without `--slow`, `--cpu` showed it still: no texture animations). A smaller FACTOR gives more.
+- libfaketime is found as `$NWN_DIRECTOR_FAKETIME`, else the `faketime` package's `libfaketimeMT.so.1` (or
+  `libfaketime.so.1`) in the usual library folders.
 
 ## Looks
 
@@ -334,6 +395,14 @@ How it flies, and why (measured off screen on a GTX 1050 with 4 cores, by the im
 - **The camera passes through what is in its way** (collision is off for flights, so it doesn't jump when ground comes
   between it and the carrier): plan the keys clear of trees, rocks and walls, with the carrier on walkable ground. A
   carrier that meets a placeable walks round it.
+
+### Stills along a flight
+
+`--stills N` with `--flight` takes N stills along each flight, evenly in time from its first key to its last, and a
+contact sheet, instead of flying it: the carrier jumps to where the flight has it at each still, and the camera to
+the keys' camera there (between two keys, eased from one's direction, distance, pitch and pivot to the other's, as
+a crane is: close to where the flown camera is then). The stills are as other stills (drawn on the CPU, with
+[the camera log](#the-camera-log)); `server.asked` is the camera at that still.
 
 ## Actors
 

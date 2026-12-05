@@ -35,7 +35,12 @@
 //   DIRECTOR_RUN     int     TRUE: the walker runs
 //   DIRECTOR_STILLS  int     stills instead of video: spots turn through this many angles, each
 //                            held until director.py has saved its still (it counts them in the
-//                            campaign database "director", table stills)
+//                            campaign database "director", table stills); a flight with "poses"
+//                            (director.py: where the carrier and camera are at each still) stops at each
+//   DIRECTOR_NO_FOG  int     TRUE: no fog in any shot, a look's included
+//
+// A spot's "camera" ({"dist", "pitch", "pivot"}, director.py's --eye and --distance) replaces
+// DIRECTOR_SPOT_DIST, _PITCH and DIRECTOR_PIVOT_HEIGHT.
 //
 // A point is [x, y], or [x, y, x2, y2] with a second choice (the two sides of a door).
 //
@@ -186,6 +191,22 @@ void Dir_Cam(object oCam, float fDir, float fDist, float fPitch, int nTransition
 {
     SetLocalFloat(GetModule(), "DIRECTOR_CAM_DIR", fDir);
     AssignCommand(oCam, SetCameraFacing(fDir, fDist, fPitch, nTransition));
+}
+
+// A spot's camera: its shot's "camera" (--eye, --distance), else the default.
+float Dir_SpotDist(json jShot)
+{
+    return Dir_JsonFloat(JsonObjectGet(jShot, "camera"), "dist", DIRECTOR_SPOT_DIST);
+}
+
+float Dir_SpotPitch(json jShot)
+{
+    return Dir_JsonFloat(JsonObjectGet(jShot, "camera"), "pitch", DIRECTOR_SPOT_PITCH);
+}
+
+float Dir_SpotPivot(json jShot)
+{
+    return Dir_JsonFloat(JsonObjectGet(jShot, "camera"), "pivot", DIRECTOR_PIVOT_HEIGHT);
 }
 
 // A GFF field of jGff (TemplateToJson / ObjectToJson form) set to a new value of the same type.
@@ -438,6 +459,8 @@ void Dir_Set(object oArea, json jShot, location lAt)
     }
     if (JsonGetType(jLook) == JSON_TYPE_OBJECT)
         Dir_Look(oArea, jLook, lAt, Dir_ShotString(jShot, "kind") == "walk" || Dir_ShotString(jShot, "kind") == "flight");
+    if (GetLocalInt(GetModule(), "DIRECTOR_NO_FOG"))
+        SetFogAmount(FOG_TYPE_ALL, 0, oArea);
 }
 
 // The invisible walker the camera follows. Made from the stock commoner blueprint with every
@@ -758,7 +781,8 @@ void Dir_Track(object oCam, object oWalker, int nShot, int bWalk, float fElapsed
     else if (bWalk)
         Dir_Cam(oCam, GetFacing(oWalker), DIRECTOR_WALK_DIST, DIRECTOR_WALK_PITCH, CAMERA_TRANSITION_TYPE_SLOW);
     else
-        Dir_Cam(oCam, Dir_SpotDir(Dir_Shot(nShot), fElapsed, fSeconds), DIRECTOR_SPOT_DIST, DIRECTOR_SPOT_PITCH, CAMERA_TRANSITION_TYPE_MEDIUM);
+        Dir_Cam(oCam, Dir_SpotDir(Dir_Shot(nShot), fElapsed, fSeconds), Dir_SpotDist(Dir_Shot(nShot)),
+            Dir_SpotPitch(Dir_Shot(nShot)), CAMERA_TRANSITION_TYPE_MEDIUM);
     Dir_Keep(oCam, oWalker);
     if ((GetLocalInt(oWalker, "DIRECTOR_DONE") && !bFlight) || fElapsed >= fSeconds)
     {
@@ -776,15 +800,38 @@ int Dir_StillsSaved()
 }
 
 void Dir_Still(object oCam, object oWalker, int nShot, int nAngle);
+void Dir_StillAsk(object oCam, object oWalker, int nShot, int nAngle);
+
+// Still nAngle's camera: a flight's pose (its pivot too), else a spot's angle. Returns what was asked, for the log.
+json Dir_StillCam(object oCam, json jShot, int nAngle)
+{
+    float fDir, fDist, fPitch;
+    json jPose = JsonArrayGet(JsonObjectGet(jShot, "poses"), nAngle);
+    if (JsonGetType(jPose) == JSON_TYPE_OBJECT)
+    {
+        fDir = Dir_JsonFloat(jPose, "dir", 0.0);
+        fDist = Dir_JsonFloat(jPose, "dist", 10.0);
+        fPitch = Dir_JsonFloat(jPose, "pitch", 70.0);
+        SetCameraHeight(oCam, Dir_JsonFloat(jPose, "pivot", 0.0));
+    }
+    else
+    {
+        fDir = Dir_SpotDir(jShot, IntToFloat(nAngle), IntToFloat(GetLocalInt(GetModule(), "DIRECTOR_STILLS")));
+        fDist = Dir_SpotDist(jShot);
+        fPitch = Dir_SpotPitch(jShot);
+    }
+    Dir_Cam(oCam, fDir, fDist, fPitch, CAMERA_TRANSITION_TYPE_SNAP);
+    json jAsked = JsonObjectSet(JsonObject(), "direction", JsonFloat(fDir));
+    jAsked = JsonObjectSet(jAsked, "distance", JsonFloat(fDist));
+    return JsonObjectSet(jAsked, "pitch", JsonFloat(fPitch));
+}
 
 // Hold the angle until director.py has saved its still (rendering may be far slower than real
 // time), then go on to the next. The camera is set again every time: a slow client that is still
 // loading the area may put it back where it was.
 void Dir_StillWait(object oCam, object oWalker, int nShot, int nAngle, float fWaited)
 {
-    float fStills = IntToFloat(GetLocalInt(GetModule(), "DIRECTOR_STILLS"));
-    Dir_Cam(oCam, Dir_SpotDir(Dir_Shot(nShot), IntToFloat(nAngle), fStills), DIRECTOR_SPOT_DIST,
-        DIRECTOR_SPOT_PITCH, CAMERA_TRANSITION_TYPE_SNAP);
+    Dir_StillCam(oCam, Dir_Shot(nShot), nAngle);
     if (Dir_StillsSaved() >= GetLocalInt(GetModule(), "DIRECTOR_STILLS_ASKED"))
     {
         Dir_Still(oCam, oWalker, nShot, nAngle + 1);
@@ -809,18 +856,35 @@ void Dir_Still(object oCam, object oWalker, int nShot, int nAngle)
         Dir_Cut(oCam, oWalker, nShot);
         return;
     }
-    float fDir = Dir_SpotDir(Dir_Shot(nShot), IntToFloat(nAngle), IntToFloat(nStills));
-    Dir_Cam(oCam, fDir, DIRECTOR_SPOT_DIST, DIRECTOR_SPOT_PITCH, CAMERA_TRANSITION_TYPE_SNAP);
-    Dir_Keep(oCam, oWalker);
+    json jPose = JsonArrayGet(JsonObjectGet(Dir_Shot(nShot), "poses"), nAngle);
+    if (JsonGetType(jPose) != JSON_TYPE_OBJECT)
+    {
+        Dir_Keep(oCam, oWalker);
+        Dir_StillAsk(oCam, oWalker, nShot, nAngle);
+        return;
+    }
+    // A flight's still: the carrier, and the cameraman with it, jump to where the flight has them then; the still is
+    // asked for once they are there.
+    json jAt = JsonObjectGet(jPose, "at");
+    location lAt = Dir_Ground(GetArea(oWalker), JsonGetFloat(JsonArrayGet(jAt, 0)), JsonGetFloat(JsonArrayGet(jAt, 1)));
+    AssignCommand(oWalker, ClearAllActions());
+    AssignCommand(oWalker, JumpToLocation(lAt));
+    AssignCommand(oCam, ClearAllActions());
+    AssignCommand(oCam, JumpToLocation(lAt));
+    DelayCommand(0.5, Dir_StillAsk(oCam, oWalker, nShot, nAngle));
+}
+
+// Set still nAngle's camera and ask director.py for the still.
+void Dir_StillAsk(object oCam, object oWalker, int nShot, int nAngle)
+{
+    object oModule = GetModule();
+    json jAsked = Dir_StillCam(oCam, Dir_Shot(nShot), nAngle);
     SetLocalInt(oModule, "DIRECTOR_STILLS_ASKED", GetLocalInt(oModule, "DIRECTOR_STILLS_ASKED") + 1);
     object oArea = GetArea(oWalker);
     vector v = GetPosition(oWalker);
     json jWalker = JsonObjectSet(JsonObject(), "position",
         JsonArrayInsert(JsonArrayInsert(JsonArrayInsert(JsonArray(), JsonFloat(v.x)), JsonFloat(v.y)), JsonFloat(v.z)));
     jWalker = JsonObjectSet(jWalker, "facing", JsonFloat(GetFacing(oWalker)));
-    json jAsked = JsonObjectSet(JsonObject(), "direction", JsonFloat(fDir));
-    jAsked = JsonObjectSet(jAsked, "distance", JsonFloat(DIRECTOR_SPOT_DIST));
-    jAsked = JsonObjectSet(jAsked, "pitch", JsonFloat(DIRECTOR_SPOT_PITCH));
     json jStill = JsonObjectSet(JsonObject(), "area", JsonString(GetResRef(oArea)));
     jStill = JsonObjectSet(jStill, "area_tag", JsonString(GetTag(oArea)));
     jStill = JsonObjectSet(jStill, "walker", jWalker);
@@ -849,8 +913,9 @@ void Dir_Action(object oCam, object oWalker, int nShot, int bWalk, string sName)
         Dir_Still(oCam, oWalker, nShot, 0);
     else
         DelayCommand(DIRECTOR_TICK, Dir_Track(oCam, oWalker, nShot, bWalk, DIRECTOR_TICK));
-    // A flight's moves after the track: if scheduling them ran out of instructions, the shot still cuts.
-    if (GetLocalInt(oWalker, "DIRECTOR_FLIGHT"))
+    // A flight's moves after the track: if scheduling them ran out of instructions, the shot still cuts. A flight's
+    // stills stop at each pose instead.
+    if (GetLocalInt(oWalker, "DIRECTOR_FLIGHT") && GetLocalInt(GetModule(), "DIRECTOR_STILLS") == 0)
         Dir_FlightGo(oCam, oWalker, GetArea(oWalker), Dir_Shot(nShot));
 }
 
@@ -893,8 +958,8 @@ void Dir_Roll(object oCam, object oWalker, object oArea, int nShot)
     // was attached, some shots had it 1.25 m up and others 1.0 m (as a flight's first pivot, below).
     if (!bFlight)
     {
-        SetCameraHeight(oCam, DIRECTOR_PIVOT_HEIGHT);
-        DelayCommand(1.0, SetCameraHeight(oCam, DIRECTOR_PIVOT_HEIGHT));
+        SetCameraHeight(oCam, Dir_SpotPivot(jShot));
+        DelayCommand(1.0, SetCameraHeight(oCam, Dir_SpotPivot(jShot)));
     }
 
     if (bFlight)
@@ -944,7 +1009,8 @@ void Dir_Roll(object oCam, object oWalker, object oArea, int nShot)
     }
     else
     {
-        DelayCommand(0.5, Dir_Cam(oCam, Dir_SpotDir(jShot, 0.0, 1.0), DIRECTOR_SPOT_DIST, DIRECTOR_SPOT_PITCH, CAMERA_TRANSITION_TYPE_SNAP));
+        DelayCommand(0.5, Dir_Cam(oCam, Dir_SpotDir(jShot, 0.0, 1.0), Dir_SpotDist(jShot), Dir_SpotPitch(jShot),
+            CAMERA_TRANSITION_TYPE_SNAP));
         if (Dir_ShotString(jShot, "event") != "")
             DelayCommand(1.5 + DIRECTOR_EVENT_DELAY, Dir_Event(oWalker, oArea, jShot));
     }

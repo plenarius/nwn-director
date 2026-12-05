@@ -4,6 +4,15 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **`--eye` and `--distance`: a spot's camera height and distance**, over the spot's ground and from it across the
+  ground, for stills and videos; lists film each spot once per pair, so standing eye level and aerial come from one run
+  ([README: Camera height](README.md#camera-height)). Without them, the camera is where it was: about 4.4 m up and
+  8.3 m out.
+- **`--stills` with `--flight`**: N stills along the flight, first key to last
+  ([README: Stills along a flight](README.md#stills-along-a-flight)).
+- **`--no-fog`**: fog off and the far clip out to 1000 m in every shot ([README: No fog](README.md#no-fog)).
+- **`--slow FACTOR`**: the game on a slowed clock (libfaketime, with `--local`), recorded to play at game speed, so a
+  client drawing a few frames a second gives a video with every frame new ([README: A slowed clock](README.md#a-slowed-clock)).
 - **The camera log reads the client where the game is installed in a folder with a space** (Steam's
   "Neverwinter Nights"): it said the client "is not mapped" and logged no camera.
 - **A spot's camera turns round exactly the point asked for** (or, off the walkmesh, the walkable point dir_load

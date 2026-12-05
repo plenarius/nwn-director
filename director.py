@@ -106,6 +106,14 @@ STILLS_SETTINGS = {
     ('graphics.framelimiter.background', 'target-fps'): '10',
 }
 
+# --slow: the frame limiter counts in game time, so on a clock slowed ten times its 10 frames a second were one a real
+# second: off, the client draws as fast as it can, every frame a new one. Texture animations on: they are what a
+# slowed clock is for.
+SLOW_SETTINGS = {
+    ('graphics.framelimiter', 'enabled'): 'false',
+    ('graphics.texture-animations', 'enabled'): 'true',
+}
+
 # Films off screen (VirtualGL): the film settings, at most 60 frames a second, which is what is recorded. Xvfb has no
 # window manager, so the client may count itself in the background or not interactive (48 by default): 60 there too.
 OFFSCREEN_SETTINGS = {
@@ -471,6 +479,66 @@ def unique_name(name, taken):
 def walk_shot(area, git):
     """A walkthrough of an area (DIRECTOR_SHOTS entry)."""
     return {'name': area, 'area': area, 'kind': 'walk', 'stops': route(git), 'encounters': encounters(git)}
+
+
+# A spot's camera (dir_load's DIRECTOR_SPOT_DIST and _PITCH): 9 m from a pivot 1 m over the spot, 68 degrees from
+# straight down, so the eye is about 4.4 m over the spot's ground and 8.3 m out.
+SPOT_DIST = 9.0
+SPOT_PITCH = 68.0
+SPOT_PIVOT = 1.0
+SPOT_EYE = SPOT_PIVOT + SPOT_DIST * math.cos(math.radians(SPOT_PITCH))
+SPOT_OUT = SPOT_DIST * math.sin(math.radians(SPOT_PITCH))
+# --no-fog: the far clip (an area's FogClipDist, 45 m unless the area says) it is drawn out to.
+NO_FOG_CLIP = 1000.0
+# SetCameraLimits (dir_load): the camera is 1 to 40 m from its pivot, 1 to 89 degrees from straight down.
+CAMERA_MAX_DIST = 40.0
+
+
+def spot_camera(eye=None, out=None):
+    """A spot's camera with its eye `eye` metres over the spot's ground and `out` metres from it across the ground
+    (either left out: as without), looking at the pivot SPOT_PIVOT over the spot, or level from an eye lower than
+    that. As dir_load takes it: {"dist", "pitch", "pivot"}. Dies if the camera can't be put there."""
+    eye = SPOT_EYE if eye is None else eye
+    out = SPOT_OUT if out is None else out
+    if eye <= 0 or out < 0:
+        die('--eye is metres over the ground, more than 0; --distance metres from the spot, 0 or more')
+    pivot = min(SPOT_PIVOT, eye)
+    pitch = min(89.0, max(1.0, math.degrees(math.atan2(out, eye - pivot))))
+    # At the limits the eye keeps its height, and its distance across the ground gives a little.
+    dist = (eye - pivot) / math.cos(math.radians(pitch)) if pitch < 89.0 else out / math.sin(math.radians(pitch))
+    if not 1.0 <= dist <= CAMERA_MAX_DIST:
+        die(f'--eye {eye:g} --distance {out:g} puts the camera {dist:.1f} m from its pivot, {pivot:g} m over the '
+            f'spot; the game allows 1 to {CAMERA_MAX_DIST:.0f}')
+    return {'dist': round(dist, 3), 'pitch': round(pitch, 3), 'pivot': round(pivot, 3)}
+
+
+def spot_cameras(eyes, outs):
+    """--eye and --distance (each a comma-separated list, or None) as spot cameras, pairwise (a single value goes
+    with each of the other's): [(label, camera)], or None when neither is given."""
+    def numbers(text, option):
+        if text is None:
+            return [None]
+        try:
+            return [float(v) for v in text.split(',')]
+        except ValueError:
+            die(f'{option} is metres, or a comma-separated list of them')
+    e, o = numbers(eyes, '--eye'), numbers(outs, '--distance')
+    if eyes is None and outs is None:
+        return None
+    if len(e) != len(o) and 1 not in (len(e), len(o)):
+        die('--eye and --distance give one value, or as many as each other (paired in order)')
+    n = max(len(e), len(o))
+    e, o = e * n if len(e) == 1 else e, o * n if len(o) == 1 else o
+    return [(f'eye{SPOT_EYE if a is None else a:g}-d{SPOT_OUT if b is None else b:g}'.replace('.', 'p'),
+             spot_camera(a, b)) for a, b in zip(e, o)]
+
+
+def with_camera(shot, cam, named):
+    """shot with a spot camera from spot_cameras (None: as it is), its label added to its name when named."""
+    if not cam:
+        return shot
+    label, camera = cam
+    return {**shot, 'camera': camera, **({'name': f"{shot['name']}-{label}"} if named else {})}
 
 
 def spot_shot(area, git, where_, event=None, scene=False):
@@ -965,9 +1033,10 @@ def flight_clock(nightfall, hours):
     return hours['dusk'], {'hour': (night - 1) % 24, 'minute': minute, 'second': second}
 
 
-def plan_flight(spec, git=None):
+def plan_flight(spec, git=None, stills=0):
     """A flight as dir_load films it (a shot of kind flight): the carrier's legs, a step of seconds each, at the
-    speeds its eased path asks for, and the camera's moves, one per key, each timed to arrive at the next key."""
+    speeds its eased path asks for, and the camera's moves, one per key, each timed to arrive at the next key. With
+    stills, also its "poses": that many stills' carrier and camera, evenly in time from the first key to the last."""
     keys = spec['keys']
     total = float(keys[-1]['t'])
     ease = float(spec.get('ease', 3.0))
@@ -978,6 +1047,7 @@ def plan_flight(spec, git=None):
     start = flight_position(keys, 0.0)
     times, dist, (pts, arc) = flight_distance(keys, ease)
     gap = times[1] - times[0]
+    along = dist    # (dist is a camera's distance further down)
     legs, here, t = [], start, 0.0
     while t < total - 1e-6:
         dt = min(step, total - t)
@@ -1056,10 +1126,28 @@ def plan_flight(spec, git=None):
     if sum(c['t1'] - c['t0'] for c in cranes) > CRANE_MAX:
         die(f'flight {name}: more than {CRANE_MAX} s of crane (keys whose pivots differ from the key before): '
             'give fewer keys their own pivot')
+    if stills:
+        keycams = [camera(k) for k in keys]
+
+        def pose(t):
+            # The carrier where the eased path has it at t; the camera between the keys' cameras either side, eased
+            # (smoothstep) as a crane's is: the transitions the video uses arrive at about the same place.
+            p = _along(pts, arc, along[min(len(along) - 1, int(round(t / gap)))])
+            i = max(j for j in range(len(keys) - 1) if keys[j]['t'] <= t + 1e-9) if t < total else len(keys) - 2
+            u = min(1.0, max(0.0, (t - keys[i]['t']) / (keys[i + 1]['t'] - keys[i]['t'])))
+            e = u * u * (3 - 2 * u)
+            (h0, d0, p0), (h1, d1, p1) = keycams[i], keycams[i + 1]
+            return {'t': round(t, 2), 'at': [round(c, 2) for c in p], 'dir': round((h0 + _turns(h0, h1) * e) % 360, 1),
+                    'dist': round(d0 + (d1 - d0) * e, 2), 'pitch': round(p0 + (p1 - p0) * e, 2),
+                    'pivot': round(pivot_at(t), 3)}
+
+        poses = [pose(total * n / (stills - 1) if stills > 1 else 0.0) for n in range(stills)]
     shot = {'name': name, 'area': spec['area'], 'kind': 'flight', 'at': [round(c, 2) for c in start],
             'seconds': total, 'pivot': round(pivot_at(0.0), 2), 'run': FLIGHT_RUN, 'legs': legs, 'cams': cams,
             'cranes': cranes,
             'encounters': encounters(git, start) if git else []}
+    if stills:
+        shot['poses'] = poses
     if 'nightfall' in spec:
         shot['nightfall'] = float(spec['nightfall'])
     return shot
@@ -1369,14 +1457,17 @@ def prepare(args, game, work):
             write_gff(actor_creature(actor_base(game, work, where_), where_), os.path.join(unpacked, template + '.utc'))
             shot = actor_shot(area, git, where_, where_['area'].partition('@')[2], template)
         elif kind == 'flight':
-            shot = plan_flight({**where_, 'area': area}, git)
+            shot = plan_flight({**where_, 'area': area}, git, getattr(args, 'stills', 0))
             if 'nightfall' in shot:
                 shot['hour'], shot['runInto'] = flight_clock(shot.pop('nightfall'), look_hours(ifo))
         else:
             shot = walk_shot(area, git) if kind == 'walk' else spot_shot(area, git, where_, event, kind == 'scene')
         if kind == 'walk' and len(shot['stops']) < 2:
             log(f'{area} has no exits to walk between; it will be skipped')
-        for s in shots_in_looks(shot, own.get(id(where_), looks), args.look_table, look_hours(ifo), consts, copies):
+        cams = getattr(args, 'spot_cameras', None) if kind == 'spot' else None
+        for s in (s for c in (cams or [None]) for s in shots_in_looks(
+                with_camera(shot, c, len(cams or ()) > 1), own.get(id(where_), looks), args.look_table,
+                look_hours(ifo), consts, copies)):
             if s['area'] not in areas:
                 areas[s['area']] = copy_area(areas[area], args.look_table[s['look']['id']], s['area'], unpacked)
             if 'look' in s:     # a look sets the time: a flight's nightfall is for flights without one
@@ -1389,6 +1480,16 @@ def prepare(args, game, work):
         ifo.setdefault('Mod_Area_list', {'type': 'list', 'value': []})['value'].extend(
             {'__struct_id': 6, 'Area_Name': {'type': 'resref', 'value': r}} for r in copies.values())
 
+    if getattr(args, 'no_fog', False):
+        # No fog, and the far clip (the area's fog clip distance) out to NO_FOG_CLIP: every area a shot is filmed in,
+        # look copies too. dir_load also sets the amount to 0 after a look's own fog.
+        for resref in {s['area'] for s in shots}:
+            are = gff(areas[resref] + '.are')
+            for p in ('Sun', 'Moon'):
+                gff_set(are, f'{p}FogAmount', 'byte', 0)
+            gff_set(are, 'FogClipDist', 'float', NO_FOG_CLIP)
+            write_gff(are, areas[resref] + '.are')
+        set_var(ifo, 'DIRECTOR_NO_FOG', 1, 1)
     haks = [h['Mod_Hak']['value'] for h in ifo.get('Mod_HakList', {}).get('value', [])]
     missing = [h for h in haks if not os.path.exists(os.path.join(args.hak_dir, h + '.hak'))]
     if missing:
@@ -1641,6 +1742,8 @@ def prepare_client(args):
             os.symlink(os.path.realpath(src), dst)
     cpu = args.stills or getattr(args, 'cpu', False)
     settings = {**CLIENT_SETTINGS, **(STILLS_SETTINGS if cpu else OFFSCREEN_SETTINGS if args.vglrun else {})}
+    if getattr(args, 'slow', None):
+        settings.update(SLOW_SETTINGS)
     if args.local:
         settings.update(LOCAL_SETTINGS)
         settings[('server.net', 'port')] = str(args.port)
@@ -1715,8 +1818,31 @@ def start_client(args, game, cdir, logfile):
         cmd = vgl_command(args.vglrun) + cmd
         # The game's sound (OpenAL) into the director's own sink, or nowhere: never out of your speakers.
         env.update({'ALSOFT_DRIVERS': 'pulse', 'PULSE_SINK': SINK} if args.sink else {'ALSOFT_DRIVERS': 'null'})
+    if getattr(args, 'slow', None):
+        # The whole game (client and, with --local, its server) on a slowed clock: libfaketime's clocks run at
+        # `slow` of real time (README: A slowed clock). No sound: it would be slowed too.
+        env.update(LD_PRELOAD=':'.join(filter(None, [args.faketime, env.get('LD_PRELOAD')])),
+                   FAKETIME=f'+0 x{args.slow:g}', SDL_AUDIODRIVER='dummy', ALSOFT_DRIVERS='null')
     return subprocess.Popen(dies_with_us(cmd), cwd=os.path.dirname(binary), stdout=logfile, stderr=subprocess.STDOUT,
                             env=env)
+
+
+# libfaketime, for --slow: $NWN_DIRECTOR_FAKETIME, else where distributions' faketime packages put it. The thread-safe
+# build (MT) first: the client's threads read the clock too.
+FAKETIME_PATHS = [f'{d}/faketime/libfaketime{mt}.so.1' for mt in ('MT', '')
+                  for d in ('/usr/lib/x86_64-linux-gnu', '/usr/lib64', '/usr/lib', '/usr/local/lib')]
+
+
+def find_faketime():
+    given = os.environ.get('NWN_DIRECTOR_FAKETIME')
+    if given:
+        if not os.path.isfile(given):
+            die(f'no libfaketime at {given} ($NWN_DIRECTOR_FAKETIME)')
+        return os.path.abspath(given)
+    for path in FAKETIME_PATHS:
+        if os.path.isfile(path):
+            return path
+    die('--slow needs libfaketime (the faketime package; or give its libfaketimeMT.so.1 in $NWN_DIRECTOR_FAKETIME)')
 
 
 # VirtualGL's vglrun where its package puts it, or its .deb unpacked in your home (README: Filming off screen).
@@ -1961,9 +2087,16 @@ def finish_master(raw, mov, mp4):
         log(f'encoding failed; the lossless recording is kept: {raw}')
 
 
-def record(path, size, sink=None, fps=30, master=False):
+def record(path, size, sink=None, fps=30, master=False, slow=None):
     """Record the screen at fps frames a second, and the game's sound from the monitor of sink (off screen: the
-    director's own) or of the default output, to path (a master: lossless, with uncompressed sound)."""
+    director's own) or of the default output, to path (a master: lossless, with uncompressed sound). slow: the game's
+    clock runs at that much of real time (--slow), so the screen is grabbed fps * slow times a second, and the
+    video, with no sound, is timed in game time: fps frames to a game second."""
+    if slow:
+        cmd = ['ffmpeg', '-v', 'error', '-y', '-f', 'x11grab', '-framerate', f'{fps * slow:g}', '-video_size', size,
+               '-draw_mouse', '0', '-i', os.environ['DISPLAY'], '-vf', f'setpts=N/({fps}*TB)'] + \
+            encoder(master) + ['-fps_mode', 'cfr', '-r', str(fps), '-an']
+        return subprocess.Popen(dies_with_us(cmd + [path]), stdin=subprocess.DEVNULL)
     monitor = sink or shutil.which('pactl') and subprocess.run(['pactl', 'get-default-sink'], capture_output=True,
                                                                text=True).stdout.strip()
     # Wall-clock timestamps and a constant frame rate out: on a busy machine x11grab misses frames, and without these
@@ -2024,7 +2157,7 @@ def cmd_areas(args):
 JOIN_WAIT = 120
 
 
-def log_in(slog, size, screenshot=None, raise_window=True, restart=None):
+def log_in(slog, size, screenshot=None, raise_window=True, restart=None, slow=None):
     """Get the cameraman into the game: once the client has joined the server, click Play on the character list (its
     only character is selected; the panel is a fixed size, centred, at the default interface scale), again every few
     seconds until the cameraman is in (a slow client may not have listed it yet). Dies saying why if it doesn't get
@@ -2036,7 +2169,9 @@ def log_in(slog, size, screenshot=None, raise_window=True, restart=None):
             grab(screenshot, size)
         die(why + (f'; the screen: {os.path.basename(screenshot)}' if screenshot else ''))
 
-    joined = slog.wait_for(r'Joined as Player', JOIN_WAIT, fatal=False)
+    # A slowed clock (--slow) slows the game's own waits: the cameraman's arrival is polled once a game second.
+    stretch = 1 / (slow or 1)
+    joined = slog.wait_for(r'Joined as Player', JOIN_WAIT * stretch, fatal=False)
     if not joined and restart:
         log(f'the client has not joined the server in {JOIN_WAIT} s; starting it again')
         restart()
@@ -2052,7 +2187,7 @@ def log_in(slog, size, screenshot=None, raise_window=True, restart=None):
         subprocess.run(['xdotool', 'mousemove', str(w // 2 + 102), str(h // 2 + 231), 'click', '1'])
         time.sleep(0.5)
         subprocess.run(['xdotool', 'mousemove', str(w - 1), str(h - 1)])
-        if slog.wait_for(r'DIRECTOR: cameraman in', 10, fatal=False):
+        if slog.wait_for(r'DIRECTOR: cameraman in', 10 * stretch, fatal=False):
             return
     fail('the cameraman never got into the game: it logged in but Play did nothing (the click missed?)')
 
@@ -2309,14 +2444,14 @@ def take_stills(slog, out, db, client=None, binary=None):
     return sheets
 
 
-def film_video(slog, out, size, seconds, desktop=True, sink=None, fps=30, master=False):
+def film_video(slog, out, size, seconds, desktop=True, sink=None, fps=30, master=False, slow=None):
     """Record every shot from its ROLL to its CUT as out/<shot>.mp4 (a master: also <shot>.mov, made once every shot
     is recorded). On the desktop, the game's window is brought to the front first."""
     recorder = None
     masters = []
     try:
         # The longest wait between markers is a shot (--seconds) plus loading the next area.
-        for what, rest in markers(slog, seconds + 120):
+        for what, rest in markers(slog, (seconds + 120) / (slow or 1)):
             if what == 'ROLL':
                 name = re.sub(r'[^A-Za-z0-9_-]', '', rest)
                 log(f'recording {name}')
@@ -2324,7 +2459,7 @@ def film_video(slog, out, size, seconds, desktop=True, sink=None, fps=30, master
                     raise_client()
                 park_pointer(size)
                 path = os.path.join(out, name + ('.master.mkv' if master else '.mp4'))
-                recorder = record(path, size, sink, fps, master)
+                recorder = record(path, size, sink, fps, master, slow)
                 if master:
                     masters.append(name)
             elif what == 'CUT' and recorder:
@@ -2434,7 +2569,7 @@ def cmd_film(args):
             slog = ServerLog(os.path.join(cdir, 'logs', 'nwclientLog1.txt'), clients[-1])
         # (--local: no second try; its server, and its log, end with the client)
         log_in(slog, size, screenshot=os.path.join(out, 'no-cameraman.png') if offscreen else None,
-               raise_window=not offscreen, restart=None if args.local else launch)
+               raise_window=not offscreen, restart=None if args.local else launch, slow=getattr(args, 'slow', None))
         if args.stills:
             take_stills(slog, out, db, clients[-1], None if args.windows else client_binary(game))
         else:
@@ -2444,7 +2579,7 @@ def cmd_film(args):
                           [spec['seconds'] for kind, _, spec, _ in args.shot_specs
                            if kind == 'actor' and 'seconds' in spec])
             film_video(slog, out, size, longest, desktop=not offscreen, sink=args.sink, fps=args.fps,
-                       master=args.master)
+                       master=args.master, slow=getattr(args, 'slow', None))
     finally:
         def stop_clients():
             for client in clients:
@@ -2504,8 +2639,10 @@ def shot_specs(args):
         die('nothing to film: give --areas, --spot, --event, --scene, --flight or --actor')
     if args.stills < 0:
         die('--stills needs a number of stills')
-    if args.stills and (args.areas or args.event or args.scene or args.flight or args.actor):
-        die('--stills takes spots only (--spot), not --areas, --event, --scene, --flight or --actor')
+    if args.stills and (args.areas or args.event or args.scene or args.actor):
+        die('--stills takes spots (--spot) and flights (--flight), not --areas, --event, --scene or --actor')
+    if args.stills == 1 and args.flight:
+        die('--stills along a flight needs at least 2 (its first key and its last)')
     return specs
 
 
@@ -2573,8 +2710,23 @@ def main():
                    help="run the module on the client's own server (+TestNewModule) instead of Docker: no Docker, "
                         'no CD key and no character needed (README: On a shared machine)')
     f.add_argument('--stills', type=int, default=0, metavar='N',
-                   help='spots as N stills (one every 360/N degrees) and a contact sheet instead of a video, '
-                        'drawn on the CPU in a virtual display: no GPU, and your desktop is left alone')
+                   help='spots as N stills (one every 360/N degrees), and flights as N stills evenly along the flight '
+                        '(the first key to the last), with a contact sheet, instead of a video, drawn on the CPU in a '
+                        'virtual display: no GPU, and your desktop is left alone')
+    f.add_argument('--eye', metavar='METRES[,METRES...]',
+                   help=f"spots' (and events') camera this high over the spot's ground (default {SPOT_EYE:.1f}; 1.7: "
+                        'standing eye level), looking at a point 1 m over the spot (level, from lower); stills and '
+                        'videos. A list films each spot once per height, paired in order with --distance')
+    f.add_argument('--distance', metavar='METRES[,METRES...]',
+                   help=f"spots' camera this far from the spot across the ground (default {SPOT_OUT:.1f}); the camera "
+                        'is at most 40 m from the point it looks at')
+    f.add_argument('--no-fog', action='store_true',
+                   help="film with the areas' fog off and drawn out to 1000 m (default: the area's fog and far clip, "
+                        'or the look\'s)')
+    f.add_argument('--slow', type=float, metavar='FACTOR',
+                   help='videos: run the game on a clock slowed to FACTOR of real time (0.1: ten times slower), '
+                        'recorded so the video plays at game speed, with every frame drawn; for a client drawing a '
+                        'few frames a second (--cpu). Needs --local and libfaketime; no sound (README: A slowed clock)')
     f.add_argument('--windows', action='store_true',
                    help="the game's Windows client under Wine instead of the Linux one (README: The Windows client)")
     f.add_argument('--desktop', action='store_true',
@@ -2629,6 +2781,17 @@ def main():
             die(f'no character at {args.character}')
         if not 1 <= args.fps <= 60:
             die('--fps is 1 to 60')
+        args.spot_cameras = spot_cameras(args.eye, args.distance)
+        if args.slow is not None:
+            if not 0.01 <= args.slow < 1:
+                die('--slow is a factor from 0.01 to just under 1 (0.1: ten times slower)')
+            if args.stills:
+                die('--slow is for videos; stills already wait for every picture')
+            if not args.local:
+                die("--slow needs --local: the client's clock is slowed, and with --local its server runs on it too")
+            if args.windows:
+                die('--slow takes the Linux client only')
+            args.faketime = find_faketime()
         args.shot_specs = shot_specs(args)
         args.look_table = load_looks(args.looks_file, args.sky)
         args.looks = look_names(args.look, args.look_table)
