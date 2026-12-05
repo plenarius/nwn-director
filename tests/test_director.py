@@ -807,8 +807,11 @@ class Flights(unittest.TestCase):
             args = types.SimpleNamespace(areas=None, spot=[], event=[], scene=[], flight=[path], actor=[], stills=0)
             (spec,) = d.shot_specs(args)
             self.assertEqual(spec[:2], ('flight', 'vale'))
+            self.assertEqual(len(d.shot_specs(types.SimpleNamespace(**{**vars(args), 'stills': 4}))), 1)
             with self.assertRaises(SystemExit):
-                d.shot_specs(types.SimpleNamespace(**{**vars(args), 'stills': 4}))
+                d.shot_specs(types.SimpleNamespace(**{**vars(args), 'stills': 1}))
+            with self.assertRaises(SystemExit):
+                d.shot_specs(types.SimpleNamespace(**{**vars(args), 'stills': 4, 'areas': 'vale'}))
         finally:
             os.remove(path)
 
@@ -1328,3 +1331,58 @@ class CameraLog(unittest.TestCase):
         self.assertEqual(rec['client']['eye'], [10.0, 20.0, 9.0])
         self.assertAlmostEqual(rec['derived']['distance'], 5.0)
         self.assertEqual(rec['moved'], 0.0)
+
+
+class FilmingOptions(unittest.TestCase):
+    def eye(self, cam):
+        """The eye's height over the spot's ground and its distance across the ground, from dir_load's camera."""
+        p = math.radians(cam['pitch'])
+        return cam['pivot'] + cam['dist'] * math.cos(p), cam['dist'] * math.sin(p)
+
+    def test_spot_camera_puts_the_eye_where_asked(self):
+        for eye, out in ((1.7, 6), (30, 20), (4.4, 0)):
+            h, o = self.eye(d.spot_camera(eye, out))
+            self.assertAlmostEqual(h, eye, places=2)
+            self.assertAlmostEqual(o, out, delta=0.1)   # straight down is 1 degree off
+        # Neither given: today's camera.
+        self.assertEqual(d.spot_camera(), {'dist': 9.0, 'pitch': 68.0, 'pivot': 1.0})
+
+    def test_spot_camera_lower_than_the_pivot_looks_level(self):
+        cam = d.spot_camera(0.6, 5)
+        self.assertEqual((cam['pivot'], cam['pitch']), (0.6, 89.0))
+        self.assertAlmostEqual(self.eye(cam)[1], 5, places=2)
+
+    def test_spot_camera_out_of_reach_dies(self):
+        for eye, out in ((60, 10), (1.0, 0.5), (-1, 5)):
+            with self.assertRaises(SystemExit):
+                d.spot_camera(eye, out)
+
+    def test_flight_stills_are_poses_from_first_key_to_last(self):
+        shot = d.plan_flight(FLIGHT, stills=5)
+        poses = shot['poses']
+        self.assertEqual([p['t'] for p in poses], [0, 7.5, 15, 22.5, 30])
+        self.assertEqual(poses[0]['at'], [40, 40])
+        self.assertEqual(poses[-1]['at'], [56, 58])
+        # At a key, the key's own camera.
+        self.assertEqual((poses[0]['dir'], poses[0]['pitch']), (shot['cams'][0]['dir'], 75))
+        self.assertEqual(poses[-1]['dist'], 8)
+        self.assertNotIn('poses', d.plan_flight(FLIGHT))
+
+    def test_slow_records_in_game_time_without_sound(self):
+        with mock.patch.object(d.subprocess, 'Popen') as popen, mock.patch.dict(os.environ, {'DISPLAY': ':99'}), \
+                mock.patch.object(d, 'encoder', return_value=['-c:v', 'libx264']):
+            d.record('/tmp/x.mp4', '960x540', sink='s', fps=30, slow=0.1)
+        cmd = popen.call_args[0][0]
+        self.assertEqual(cmd[cmd.index('-framerate') + 1], '3')
+        self.assertEqual(cmd[cmd.index('-vf') + 1], 'setpts=N/(30*TB)')
+        self.assertIn('-an', cmd)
+        self.assertNotIn('pulse', cmd)
+
+    def test_slow_client_runs_on_libfaketime(self):
+        args = types.SimpleNamespace(local=True, port=5121, stills=0, cpu=True, vglrun=None, windows=False,
+                                     slow=0.25, faketime='/x/libfaketimeMT.so.1')
+        with mock.patch.object(d.subprocess, 'Popen') as popen, mock.patch.object(d, 'client_env',
+                                                                                lambda a, e: {}):
+            d.start_client(args, '/game', '/c', None)
+        env = popen.call_args[1]['env']
+        self.assertEqual((env['LD_PRELOAD'], env['FAKETIME']), ('/x/libfaketimeMT.so.1', '+0 x0.25'))
