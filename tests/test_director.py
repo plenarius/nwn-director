@@ -1398,3 +1398,125 @@ class FilmingOptions(unittest.TestCase):
         self.assertEqual(d.with_camera(shot, cams[1], True)['name'], 'a-1-2-eye30-d20')
         self.assertEqual(d.with_camera(shot, cams[1], False)['name'], 'a-1-2')
         self.assertIs(d.with_camera(shot, None, True), shot)
+
+
+class Sound(unittest.TestCase):
+    """--sound with --cpu: OpenAL Soft's wave writer, and each shot's sound cut from where it had got to."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+
+    def write_wav(self, seconds, rate=48000, channels=2):
+        """A wave file as the writer leaves it while it runs: WAVE_FORMAT_EXTENSIBLE, lengths not filled in."""
+        fmt = (0xFFFE).to_bytes(2, 'little') + channels.to_bytes(2, 'little') + rate.to_bytes(4, 'little') + \
+            (rate * channels * 2).to_bytes(4, 'little') + (channels * 2).to_bytes(2, 'little') + \
+            (16).to_bytes(2, 'little') + bytes(24)
+        with open(os.path.join(self.dir, 'game-sound.wav'), 'wb') as f:
+            f.write(b'RIFF' + bytes(4) + b'WAVE' + b'fmt ' + len(fmt).to_bytes(4, 'little') + fmt +
+                    b'data' + bytes(4) + bytes(int(seconds * rate) * channels * 2))
+        return 12 + 8 + len(fmt) + 8
+
+    def test_conf_sends_openal_to_a_wave_file(self):
+        sound = d.GameSound(self.dir)
+        with open(sound.conf) as f:
+            conf = f.read()
+        self.assertIn('drivers=wave', conf)
+        self.assertIn(f'file={sound.wav}', conf)
+        self.assertIn('sample-type=int16', conf)
+
+    def test_seconds_written_from_the_header_and_size(self):
+        sound = d.GameSound(self.dir)
+        self.assertIsNone(sound.now())   # the client hasn't opened its sound yet
+        start = self.write_wav(2.5)
+        self.assertEqual(sound.header()[0], start)
+        self.assertAlmostEqual(sound.now(), 2.5)
+
+    def test_shot_sound_starts_where_the_file_was_at_its_first_frame(self):
+        sound = d.GameSound(self.dir)
+        start = self.write_wav(3)
+        video = os.path.join(self.dir, 'a.mp4')
+        open(video, 'w').close()
+        with mock.patch.object(d.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run, \
+                mock.patch.object(d.os, 'replace') as replace:
+            self.assertTrue(sound.add_to(video, 1.25))
+        cmd = run.call_args[0][0]
+        # Whole stereo 16-bit frames: 1.25 s at 48 kHz.
+        self.assertEqual(int(cmd[cmd.index('-skip_initial_bytes') + 1]), start + 60000 * 4)
+        self.assertEqual(cmd[cmd.index('-f') + 1], 's16le')
+        self.assertEqual(cmd[cmd.index('-c:v') + 1], 'copy')
+        self.assertEqual(cmd[cmd.index('-c:a') + 1], 'aac')
+        self.assertIn('-shortest', cmd)
+        replace.assert_called_once()
+        # A master keeps its sound uncompressed.
+        with mock.patch.object(d.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run, \
+                mock.patch.object(d.os, 'replace'):
+            sound.add_to(os.path.join(self.dir, 'a.master.mkv'), 0)
+        cmd = run.call_args[0][0]
+        self.assertEqual(cmd[cmd.index('-c:a') + 1], 'pcm_s16le')
+
+    def test_no_sound_written_leaves_the_video_alone(self):
+        sound = d.GameSound(self.dir)
+        with mock.patch.object(d.subprocess, 'run') as run:
+            self.assertFalse(sound.add_to(os.path.join(self.dir, 'a.mp4'), None))
+        run.assert_not_called()
+
+    def test_cpu_client_plays_into_the_wave_writer_only_with_sound(self):
+        sound = d.GameSound(self.dir)
+        for slow in (None, 0.25):
+            for given, driver in ((sound, 'wave'), (None, 'null')):
+                args = types.SimpleNamespace(local=True, port=5121, stills=0, cpu=True, vglrun=None, windows=False,
+                                             slow=slow, faketime='/x/libfaketimeMT.so.1', game_sound=given)
+                with mock.patch.object(d.subprocess, 'Popen') as popen, \
+                        mock.patch.object(d, 'client_env', lambda a, e: {}):
+                    d.start_client(args, '/game', '/c', None)
+                env = popen.call_args[1]['env']
+                self.assertEqual(env['ALSOFT_DRIVERS'], driver)
+                self.assertEqual(env.get('ALSOFT_CONF'), sound.conf if given else None)
+                self.assertEqual(env['SDL_AUDIODRIVER'], 'dummy')
+
+    def test_first_frame_reported_from_showinfo(self):
+        lines = ['[x11grab @ 0x1] [info] stream 0\n',
+                 '[Parsed_showinfo_0 @ 0x2] [info] config in time_base: 1/1000000\n',
+                 '[Parsed_showinfo_0 @ 0x2] [info] n:   0 pts:      0 pts_time:0\n',
+                 '[Parsed_showinfo_0 @ 0x2] [info] n:   1 pts:  33333 pts_time:0.033\n',
+                 '[out#0 @ 0x3] [error] something broke\n']
+        proc = mock.Mock(stderr=iter(lines))
+        seen = []
+        with mock.patch.object(d.subprocess, 'Popen', return_value=proc) as popen, \
+                mock.patch.dict(os.environ, {'DISPLAY': ':99'}), \
+                mock.patch.object(d, 'encoder', return_value=['-c:v', 'libx264']), \
+                mock.patch.object(d.sys, 'stderr') as err:
+            d.record('/tmp/x.mp4', '960x540', fps=30, first_frame=lambda: seen.append(1)).reader.join(5)
+        cmd = popen.call_args[0][0]
+        self.assertEqual(cmd[cmd.index('-vf') + 1], 'showinfo')
+        self.assertIn('-an', cmd)
+        self.assertNotIn('pulse', cmd)
+        self.assertEqual(seen, [1])
+        err.write.assert_called_once_with(lines[-1])
+        # --slow: showinfo before the retiming.
+        with mock.patch.object(d.subprocess, 'Popen', return_value=mock.Mock(stderr=iter([]))) as popen, \
+                mock.patch.dict(os.environ, {'DISPLAY': ':99'}), \
+                mock.patch.object(d, 'encoder', return_value=['-c:v', 'libx264']):
+            d.record('/tmp/x.mp4', '960x540', fps=30, slow=0.1, first_frame=lambda: None)
+        cmd = popen.call_args[0][0]
+        self.assertEqual(cmd[cmd.index('-vf') + 1], 'showinfo,setpts=N/(30*TB)')
+
+    def test_desktop_records_the_default_output_off_screen_records_none(self):
+        default = mock.Mock(stdout='speakers\n')
+        with mock.patch.object(d.subprocess, 'Popen') as popen, mock.patch.dict(os.environ, {'DISPLAY': ':0'}), \
+                mock.patch.object(d.subprocess, 'run', return_value=default), \
+                mock.patch.object(d.shutil, 'which', return_value='/usr/bin/pactl'), \
+                mock.patch.object(d, 'encoder', return_value=['-c:v', 'libx264']):
+            d.record('/tmp/x.mp4', '1920x1080', sink='default')
+            self.assertIn('speakers.monitor', popen.call_args[0][0])
+            d.record('/tmp/x.mp4', '960x540', sink=None)
+            self.assertNotIn('pulse', popen.call_args[0][0])
+
+    def test_sound_refused_with_stills_and_with_windows_on_the_cpu(self):
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'director.py')
+        for extra, why in ((['--stills', '4'], 'stills have none'), (['--cpu', '--windows'], 'Linux client')):
+            done = subprocess.run([sys.executable, script, 'film', 'x.mod', '--local', '--spot', 'a@1,2', '--sound']
+                                  + extra, capture_output=True, text=True)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn(why, done.stderr)

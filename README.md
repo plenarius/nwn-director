@@ -80,7 +80,8 @@ of by playing. See [GUI shots](#gui-shots).
   server checks your client's CD key online, so it needs internet access.
 - **[neverwinter.nim](https://github.com/niv/neverwinter.nim)** tools on your `PATH`:
   `nwn_erf`, `nwn_gff`, `nwn_script_comp`.
-- **ffmpeg**, **xdotool**, **xrandr** (on the desktop), and **pactl** (PipeWire or PulseAudio) for the sound.
+- **ffmpeg**, **xdotool**, **xrandr** (on the desktop), and **pactl** (PipeWire or PulseAudio) for the sound on the
+  GPU or the desktop (`--cpu --sound` needs no sound server).
   With an NVIDIA card, ffmpeg's `h264_nvenc` encoder is used; otherwise `libx264`.
 - **Python 3.8+**.
 
@@ -139,6 +140,7 @@ Options (`./director.py film --help` for all of them):
 | `--flight FILE` | a [flight](#flights) from the keyframes in FILE (repeatable) |
 | `--actor FILE` | an [actor](#actors): a character from the spec in FILE, standing, walking and running in a loop (repeatable) |
 | `--cpu` | film in a virtual display of its own, drawing on the CPU at 960x540: no GPU or desktop, a few frames a second |
+| `--sound` | with `--cpu`: record the game's sound too, in step with the picture, with `--slow` as well ([Sound](#sound)) |
 | `--fps N` | frames a second the videos are recorded at, constant (default 30) |
 | `--master` | record losslessly (4:4:4, uncompressed sound), then make each video a ProRes 422 HQ `.mov`, to edit, and a high-quality `.mp4`, to watch, once every shot is recorded |
 | `--stills N` | spots as N stills and a contact sheet instead of a video, drawn on the CPU in a virtual display; flights as N stills along the flight ([Stills along a flight](#stills-along-a-flight)) |
@@ -242,8 +244,8 @@ times as many frames to a game second.
   and shaders' time (`worldtimerTimeOfDay`) all slow together. Without `--local` the server, on real time, would run
   ahead of the client: `--slow` needs `--local`.
 - **The recording** grabs the screen `--fps × FACTOR` times a real second and gives each grab 1/`--fps` of a second
-  in the video: a 10 s shot at `--slow 0.1` takes about 100 s to film and gives a 10 s video. There is no sound (it
-  would be slowed too).
+  in the video: a 10 s shot at `--slow 0.1` takes about 100 s to film and gives a 10 s video. With `--sound` the
+  video has the game's sound in game time, at its own pitch ([Sound](#sound)); without it, none.
 - **The client's frame limiter is off** (it counts in game time: `--cpu`'s 10 frames a second were one a real second
   at `--slow 0.1`), and texture animations are on (`--cpu` turns them off).
 - **Measured** at `--slow 0.1` with `--cpu`, an 8 s circle round a spot: 211 of 248 frames new, against 55 of 259
@@ -252,6 +254,32 @@ times as many frames to a game second.
   the video (without `--slow`, `--cpu` showed it still: no texture animations). A smaller FACTOR gives more.
 - libfaketime is found as `$NWN_DIRECTOR_FAKETIME`, else the `faketime` package's `libfaketimeMT.so.1` (or
   `libfaketime.so.1`) in the usual library folders.
+
+## Sound
+
+Films on the GPU ([Filming off screen](#filming-off-screen)) and on the desktop always have the game's sound. A film
+drawn on the CPU (`--cpu`) has none unless `--sound` is given:
+
+```sh
+./director.py film mymodule.mod --local --cpu --sound --spot myarea@40,60 --seconds 20
+```
+
+- **How:** the client's sound library (OpenAL Soft) has a writer that, instead of playing, writes what it mixes to a
+  wave file at the pace of the client's clock. nwn-director points the client at that writer (`ALSOFT_DRIVERS=wave`
+  and a config file of its own: 48 kHz, stereo, 16-bit), so no sound server is needed and nothing plays out loud.
+  The file lives in the run's work folder and is removed with it (about 11 MB a minute).
+- **In step:** when a shot's first frame is grabbed (ffmpeg's `showinfo` reports it as it happens), nwn-director
+  notes how much sound the file holds; after the shot, the sound from there on is put into the video, as long as the
+  video. Measured with a lightning strike every 3 s (flash against crack, `--cpu`, 48 cores): the crack within
+  0.15 s of the first frame showing the bolt, early or late, never steadily one way; at that frame rate the client
+  draws a new frame every 0.15 to 0.2 s.
+- **With `--slow`:** the writer runs on the client's slowed clock, so the file holds game-time sound at its own pitch:
+  a 16 s shot at `--slow 0.25` filmed in about 64 s gives 16 s of sound, the strikes 3 s apart, nothing stretched or
+  pitched down. It lines up with the video as above (within 0.17 s of game time, measured the same way).
+- **Loudness** is the game's, at full volume: about -21 dB on average, peaks about -5 dB, in a dungeon with torches,
+  small waterfalls and music.
+- `--sound` takes the Linux client (the sound file is the Linux OpenAL Soft's), and is for videos: stills have no sound.
+  On the GPU or the desktop it changes nothing.
 
 ## Looks
 
