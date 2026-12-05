@@ -2113,19 +2113,23 @@ def elf_symbols(path, names):
     return found
 
 
+def mapped_base(maps, real):
+    """Where the file at the real path `real` starts in a process, from its /proc/<pid>/maps lines, or None. The path
+    is the line's rest, spaces and all (Steam installs the game in "Neverwinter Nights")."""
+    for line in maps:
+        parts = line.rstrip('\n').split(None, 5)
+        if len(parts) == 6 and parts[2] == '00000000' and os.path.realpath(parts[5]) == real:
+            return int(parts[0].split('-')[0], 16)
+    return None
+
+
 class ClientMemory:
     """Reads a running Linux client's memory: its symbols' run-time addresses (the binary is position independent)."""
 
     def __init__(self, pid, binary):
         self.pid = pid
-        real = os.path.realpath(binary)
-        self.base = None
         with open(f'/proc/{pid}/maps') as maps:
-            for line in maps:
-                parts = line.split()
-                if len(parts) >= 6 and parts[2] == '00000000' and os.path.realpath(parts[5]) == real:
-                    self.base = int(parts[0].split('-')[0], 16)
-                    break
+            self.base = mapped_base(maps, os.path.realpath(binary))
         if self.base is None:
             raise OSError(f'{binary} is not mapped in process {pid}')
         self.symbols = {k: self.base + v for k, v in elf_symbols(binary, CAMERA_SYMBOLS.values()).items()}

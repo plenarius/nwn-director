@@ -1217,6 +1217,24 @@ class CameraLog(unittest.TestCase):
                 f.write(b'MZ not an elf')
             self.assertEqual(d.elf_symbols(path, ['g_pAppManager']), {})
 
+    def test_mapped_base(self):
+        with tempfile.TemporaryDirectory() as t:
+            game = os.path.join(t, 'Neverwinter Nights', 'bin')
+            os.makedirs(game)
+            path = os.path.join(game, 'nwmain-linux')
+            open(path, 'wb').close()
+            other = os.path.join(t, 'libc.so.6')
+            maps = [f'7f0000000000-7f0000001000 r--p 00000000 103:03 9 {other}\n',
+                    f'5cb617800000-5cb618e37000 r-xp 00000000 103:03 5268001                   {path}\n',
+                    f'5cb619037000-5cb6190aa000 r--p 01637000 103:03 5268001                   {path}\n',
+                    '7ffd00000000-7ffd00021000 rw-p 00000000 00:00 0                          [stack]\n']
+            self.assertEqual(d.mapped_base(maps, os.path.realpath(path)), 0x5cb617800000)
+            link = os.path.join(t, 'steam')
+            os.symlink(t, link)
+            self.assertEqual(d.mapped_base(maps, os.path.realpath(os.path.join(link, 'Neverwinter Nights', 'bin',
+                                                                               'nwmain-linux'))), 0x5cb617800000)
+            self.assertIsNone(d.mapped_base(maps[2:], os.path.realpath(path)))
+
     def test_read_camera(self):
         cam = d.read_camera(client_with_camera())
         self.assertEqual(cam['eye'], [10.0, 20.0, 9.0])
