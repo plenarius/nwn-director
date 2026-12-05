@@ -248,6 +248,8 @@ times as many frames to a game second.
   at `--slow 0.1`), and texture animations are on (`--cpu` turns them off).
 - **Measured** at `--slow 0.1` with `--cpu`, an 8 s circle round a spot: 211 of 248 frames new, against 55 of 259
   without; filming took about 10 times as long, and the client used all the cores it could.
+- **A heavier scene** draws fewer frames: a waterfall flown past at `--slow 0.1` had a new frame every 2 or 3 in
+  the video (without `--slow`, `--cpu` showed it still: no texture animations). A smaller FACTOR gives more.
 - libfaketime is found as `$NWN_DIRECTOR_FAKETIME`, else the `faketime` package's `libfaketimeMT.so.1` (or
   `libfaketime.so.1`) in the usual library folders.
 
