@@ -1810,19 +1810,23 @@ def start_client(args, game, cdir, logfile):
     # joins it by itself: no Docker, no CD key check, no character to pick.
     cmd = ([shutil.which('wine') or 'wine'] if windows else []) + [binary, '-userdirectory', userdir] + (
         ['+TestNewModule', LOCAL_MODULE] if args.local else ['+connect', f'127.0.0.1:{args.port}'])
+    # --sound with --cpu: the game's sound (OpenAL Soft) into a file at the pace of the game's clock (README: Sound).
+    sound = getattr(args, 'game_sound', None)
+    sound_env = {'ALSOFT_DRIVERS': 'wave', 'ALSOFT_CONF': sound.conf} if sound else {'ALSOFT_DRIVERS': 'null'}
     if args.stills or getattr(args, 'cpu', False):
-        # Drawn on the CPU (Mesa's llvmpipe), with no sound device.
+        # Drawn on the CPU (Mesa's llvmpipe), with no sound device (--sound: a file).
         env.update(LIBGL_ALWAYS_SOFTWARE='1', GALLIUM_DRIVER='llvmpipe', __GLX_VENDOR_LIBRARY_NAME='mesa',
-                   SDL_AUDIODRIVER='dummy', ALSOFT_DRIVERS='null')
+                   SDL_AUDIODRIVER='dummy', **sound_env)
     elif args.vglrun:
         cmd = vgl_command(args.vglrun) + cmd
         # The game's sound (OpenAL) into the director's own sink, or nowhere: never out of your speakers.
         env.update({'ALSOFT_DRIVERS': 'pulse', 'PULSE_SINK': SINK} if args.sink else {'ALSOFT_DRIVERS': 'null'})
     if getattr(args, 'slow', None):
         # The whole game (client and, with --local, its server) on a slowed clock: libfaketime's clocks run at
-        # `slow` of real time (README: A slowed clock). No sound: it would be slowed too.
+        # `slow` of real time (README: A slowed clock). Sound only into --sound's file, which is written in game time:
+        # played out loud it would be slowed too.
         env.update(LD_PRELOAD=':'.join(filter(None, [args.faketime, env.get('LD_PRELOAD')])),
-                   FAKETIME=f'+0 x{args.slow:g}', SDL_AUDIODRIVER='dummy', ALSOFT_DRIVERS='null')
+                   FAKETIME=f'+0 x{args.slow:g}', SDL_AUDIODRIVER='dummy', **sound_env)
     return subprocess.Popen(dies_with_us(cmd), cwd=os.path.dirname(binary), stdout=logfile, stderr=subprocess.STDOUT,
                             env=env)
 
@@ -1902,6 +1906,78 @@ def start_sink():
 def stop_sink(module):
     if module:
         subprocess.run(['pactl', 'unload-module', module], capture_output=True)
+
+
+class GameSound:
+    """--sound in a virtual display (--cpu): OpenAL Soft's wave writer, which the client plays into, writes the game's
+    sound to a file at the pace of the client's clock (with --slow, the slowed one: in game time). Where the file has
+    got to when a shot's first frame is grabbed is where that shot's sound starts. No sound server needed."""
+    RATE = 48000
+
+    def __init__(self, folder):
+        self.wav = os.path.join(folder, 'game-sound.wav')
+        self.conf = os.path.join(folder, 'alsoft.conf')
+        with open(self.conf, 'w') as f:
+            f.write(f'[general]\ndrivers=wave\nchannels=stereo\nsample-type=int16\nfrequency={self.RATE}\n'
+                    f'[wave]\nfile={self.wav}\n')
+        self.data = None   # (offset of the samples, bytes a second, channels, sample format), once the header is there
+
+    def header(self):
+        """The wave file's layout, read from its header (the writer fills in the lengths only when it closes)."""
+        if self.data is None:
+            try:
+                with open(self.wav, 'rb') as f:
+                    head = f.read(4096)
+            except OSError:
+                return None
+            at, fmt = 12, None
+            while head[:4] == b'RIFF' and at + 8 <= len(head):
+                kind, size = head[at:at + 4], int.from_bytes(head[at + 4:at + 8], 'little')
+                if kind == b'fmt ':
+                    tag, channels, rate = (int.from_bytes(head[at + 8 + a:at + 8 + b], 'little')
+                                           for a, b in ((0, 2), (2, 4), (4, 8)))
+                    bits = int.from_bytes(head[at + 22:at + 24], 'little')
+                    fmt = (channels, rate, bits, tag)
+                elif kind == b'data' and fmt:
+                    channels, rate, bits, tag = fmt
+                    kind = {16: 's16le', 32: 'f32le' if tag == 3 or bits == 32 and tag != 1 else 's32le', 8: 'u8'}
+                    self.data = (at + 8, rate * channels * bits // 8, channels, rate, kind.get(bits, 's16le'))
+                    break
+                at += 8 + size
+        return self.data
+
+    def now(self):
+        """Seconds of sound written so far (the client's clock), or None before the client has opened its sound."""
+        layout = self.header()
+        if not layout:
+            return None
+        try:
+            return max(0.0, (os.path.getsize(self.wav) - layout[0]) / layout[1])
+        except OSError:
+            return None
+
+    def add_to(self, video, start):
+        """The sound from start (seconds into the file) for as long as video runs, put into video in place."""
+        layout = self.header()
+        if start is None or not layout:
+            log(f'no sound for {os.path.basename(video)}: the client wrote none')
+            return False
+        offset, per_second, channels, rate, kind = layout
+        # Whole sample frames only, or left and right swap.
+        skip = offset + int(start * rate) * (per_second // rate)
+        tmp = video + '.sound' + os.path.splitext(video)[1]
+        audio = ['-c:a', 'pcm_s16le'] if video.endswith('.mkv') else ['-c:a', 'aac', '-b:a', '192k']
+        done = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', video,
+                               '-f', kind, '-ar', str(rate), '-ac', str(channels), '-skip_initial_bytes', str(skip),
+                               '-i', self.wav, '-map', '0:v', '-map', '1:a', '-c:v', 'copy'] + audio +
+                              ['-shortest', tmp])
+        if done.returncode != 0:
+            log(f'adding the sound to {os.path.basename(video)} failed; the video is kept without it')
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            return False
+        os.replace(tmp, video)
+        return True
 
 
 # The stills' screen (STILLS_SETTINGS): small enough to draw on a CPU, big enough to see what a bug report is about.
@@ -2087,18 +2163,21 @@ def finish_master(raw, mov, mp4):
         log(f'encoding failed; the lossless recording is kept: {raw}')
 
 
-def record(path, size, sink=None, fps=30, master=False, slow=None):
+def record(path, size, sink=None, fps=30, master=False, slow=None, first_frame=None):
     """Record the screen at fps frames a second, and the game's sound from the monitor of sink (off screen: the
-    director's own) or of the default output, to path (a master: lossless, with uncompressed sound). slow: the game's
-    clock runs at that much of real time (--slow), so the screen is grabbed fps * slow times a second, and the
-    video, with no sound, is timed in game time: fps frames to a game second."""
+    director's own; 'default': your default output's) or none, to path (a master: lossless, with uncompressed sound).
+    slow: the game's clock runs at that much of real time (--slow), so the screen is grabbed fps * slow times a second,
+    and the video, with no sound of its own, is timed in game time: fps frames to a game second. first_frame: called
+    as the first frame is grabbed (the time the video starts at), from another thread."""
+    filters = ['showinfo'] if first_frame else []
     if slow:
         cmd = ['ffmpeg', '-v', 'error', '-y', '-f', 'x11grab', '-framerate', f'{fps * slow:g}', '-video_size', size,
-               '-draw_mouse', '0', '-i', os.environ['DISPLAY'], '-vf', f'setpts=N/({fps}*TB)'] + \
+               '-draw_mouse', '0', '-i', os.environ['DISPLAY'], '-vf', ','.join(filters + [f'setpts=N/({fps}*TB)'])] + \
             encoder(master) + ['-fps_mode', 'cfr', '-r', str(fps), '-an']
-        return subprocess.Popen(dies_with_us(cmd + [path]), stdin=subprocess.DEVNULL)
-    monitor = sink or shutil.which('pactl') and subprocess.run(['pactl', 'get-default-sink'], capture_output=True,
-                                                               text=True).stdout.strip()
+        return start_recorder(cmd + [path], first_frame)
+    if sink == 'default':
+        sink = shutil.which('pactl') and subprocess.run(['pactl', 'get-default-sink'], capture_output=True,
+                                                        text=True).stdout.strip()
     # Wall-clock timestamps and a constant frame rate out: on a busy machine x11grab misses frames, and without these
     # the clip came out shorter than the shot and played fast (an 18 s clip of a 20 s circle); now a missed frame
     # is shown twice and the clip keeps real time, so clips of the same shot length stay in step.
@@ -2106,12 +2185,38 @@ def record(path, size, sink=None, fps=30, master=False, slow=None):
     # unevenly, and judders; at 30, with the client still allowed 60, almost every frame recorded is a new one.
     cmd = ['ffmpeg', '-v', 'error', '-y', '-use_wallclock_as_timestamps', '1', '-f', 'x11grab', '-framerate', str(fps),
            '-video_size', size, '-draw_mouse', '0', '-i', os.environ['DISPLAY']]
-    if monitor:
-        cmd += ['-use_wallclock_as_timestamps', '1', '-f', 'pulse', '-i', monitor + '.monitor']
-    cmd += encoder(master) + ['-fps_mode', 'cfr', '-r', str(fps)]
-    if monitor:
+    if sink:
+        cmd += ['-use_wallclock_as_timestamps', '1', '-f', 'pulse', '-i', sink + '.monitor']
+    cmd += (['-vf', ','.join(filters)] if filters else []) + encoder(master) + ['-fps_mode', 'cfr', '-r', str(fps)]
+    if sink:
         cmd += ['-c:a', 'pcm_s16le'] if master else ['-c:a', 'aac', '-b:a', '192k']
-    return subprocess.Popen(dies_with_us(cmd + [path]), stdin=subprocess.DEVNULL)
+    else:
+        cmd += ['-an']
+    return start_recorder(cmd + [path], first_frame)
+
+
+def start_recorder(cmd, first_frame=None):
+    """ffmpeg, and with first_frame, a thread reading its log: showinfo's first line is the first frame grabbed (it is
+    printed as the frame is filtered, before the encoder holds it back); its errors are passed on."""
+    if not first_frame:
+        return subprocess.Popen(dies_with_us(cmd), stdin=subprocess.DEVNULL)
+    cmd = list(cmd)
+    cmd[cmd.index('-v') + 1] = 'level+info'
+    cmd.insert(1, '-nostats')
+    proc = subprocess.Popen(dies_with_us(cmd), stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                            errors='replace')
+
+    def read():
+        seen = False
+        for line in proc.stderr:
+            if not seen and 'Parsed_showinfo' in line and ' n:' in line:
+                seen = True
+                first_frame()
+            elif '[error]' in line or '[fatal]' in line:
+                sys.stderr.write(line)
+    proc.reader = threading.Thread(target=read, daemon=True)
+    proc.reader.start()
+    return proc
 
 
 def screen_locked():
@@ -2444,11 +2549,13 @@ def take_stills(slog, out, db, client=None, binary=None):
     return sheets
 
 
-def film_video(slog, out, size, seconds, desktop=True, sink=None, fps=30, master=False, slow=None):
+def film_video(slog, out, size, seconds, desktop=True, sink=None, fps=30, master=False, slow=None, sound=None):
     """Record every shot from its ROLL to its CUT as out/<shot>.mp4 (a master: also <shot>.mov, made once every shot
-    is recorded). On the desktop, the game's window is brought to the front first."""
+    is recorded). On the desktop, the game's window is brought to the front first, and your default output's sound is
+    recorded unless sink is given. sound: a GameSound, whose sound from the shot's first frame on is put into it."""
     recorder = None
     masters = []
+    starts = {}
     try:
         # The longest wait between markers is a shot (--seconds) plus loading the next area.
         for what, rest in markers(slog, (seconds + 120) / (slow or 1)):
@@ -2459,12 +2566,17 @@ def film_video(slog, out, size, seconds, desktop=True, sink=None, fps=30, master
                     raise_client()
                 park_pointer(size)
                 path = os.path.join(out, name + ('.master.mkv' if master else '.mp4'))
-                recorder = record(path, size, sink, fps, master, slow)
+                starts.pop(path, None)
+                cue = (lambda p=path: starts.setdefault(p, sound.now())) if sound else None
+                recorder = record(path, size, sink or ('default' if desktop else None), fps, master, slow, cue)
                 if master:
                     masters.append(name)
             elif what == 'CUT' and recorder:
                 recorder.send_signal(signal.SIGINT)
                 recorder.wait()
+                if sound:
+                    recorder.reader.join(10)
+                    sound.add_to(path, starts.get(path))
                 recorder = None
     finally:
         if recorder:
@@ -2496,7 +2608,7 @@ def check_tools(args):
 def cmd_film(args):
     # Films off screen on the GPU when VirtualGL is there (README: Filming off screen), else on the desktop.
     args.vglrun = None if args.stills or args.cpu or args.desktop else find_vglrun(args.vglrun)
-    args.sink = None
+    args.sink = args.game_sound = None
     if not args.stills and not args.cpu and not args.vglrun:
         # A locked or sleeping screen is what would be recorded: keep the desktop awake while filming.
         if not os.environ.get('NWN_DIRECTOR_INHIBITED') and shutil.which('gnome-session-inhibit'):
@@ -2537,7 +2649,8 @@ def cmd_film(args):
 
         if args.stills or args.cpu:
             xvfb = start_display(STILLS_SIZE)
-            how = ' (drawing on the CPU, in a virtual display)'
+            how = ' (drawing on the CPU, in a virtual display' + (', its sound into a file' if args.sound else '') + ')'
+            args.game_sound = GameSound(work) if args.sound else None
         elif args.vglrun:
             xvfb = start_display(FILM_SIZE)
             sink_module = start_sink()
@@ -2579,7 +2692,7 @@ def cmd_film(args):
                           [spec['seconds'] for kind, _, spec, _ in args.shot_specs
                            if kind == 'actor' and 'seconds' in spec])
             film_video(slog, out, size, longest, desktop=not offscreen, sink=args.sink, fps=args.fps,
-                       master=args.master, slow=getattr(args, 'slow', None))
+                       master=args.master, slow=getattr(args, 'slow', None), sound=args.game_sound)
     finally:
         def stop_clients():
             for client in clients:
@@ -2699,6 +2812,10 @@ def main():
     f.add_argument('--cpu', action='store_true',
                    help='film in a virtual display of its own, drawing on the CPU: no GPU or desktop needed, at the '
                         'few frames a second the CPU manages, at 960x540')
+    f.add_argument('--sound', action='store_true',
+                   help="with --cpu: record the game's sound too, from a file the client writes at the pace of its "
+                        "clock, so it stays in step (with --slow too: game-time sound at its own pitch). Films on the "
+                        'GPU or the desktop always have sound (README: Sound)')
     f.add_argument('--fps', type=int, default=30,
                    help='frames a second the videos are recorded at, constant (30: smoother than 60 on a client that '
                         'draws 30 to 50)')
@@ -2726,7 +2843,8 @@ def main():
     f.add_argument('--slow', type=float, metavar='FACTOR',
                    help='videos: run the game on a clock slowed to FACTOR of real time (0.1: ten times slower), '
                         'recorded so the video plays at game speed, with every frame drawn; for a client drawing a '
-                        'few frames a second (--cpu). Needs --local and libfaketime; no sound (README: A slowed clock)')
+                        'few frames a second (--cpu). Needs --local and libfaketime; sound only with --sound '
+                        '(README: A slowed clock)')
     f.add_argument('--windows', action='store_true',
                    help="the game's Windows client under Wine instead of the Linux one (README: The Windows client)")
     f.add_argument('--desktop', action='store_true',
@@ -2782,6 +2900,11 @@ def main():
         if not 1 <= args.fps <= 60:
             die('--fps is 1 to 60')
         args.spot_cameras = spot_cameras(args.eye, args.distance)
+        if args.sound:
+            if args.stills:
+                die('--sound is for videos; stills have none')
+            if args.cpu and args.windows:
+                die("--sound with --cpu takes the Linux client only (its sound file is OpenAL Soft's)")
         if args.slow is not None:
             if not 0.01 <= args.slow < 1:
                 die('--slow is a factor from 0.01 to just under 1 (0.1: ten times slower)')

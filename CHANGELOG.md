@@ -4,6 +4,11 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **`--sound`: the game's sound in `--cpu` films**, in step with the picture, with no sound server: the client's
+  OpenAL Soft writes its sound to a file at the pace of its clock, and each shot's sound starts where the file was at
+  the shot's first frame ([README: Sound](README.md#sound)). With `--slow` the sound is in game time, at its own pitch.
+- **`--cpu` films no longer record your desktop's sound**: with a sound server running, a `--cpu` film recorded your
+  default output's sound, which isn't the game's.
 - **`--eye` and `--distance`: a spot's camera height and distance**, over the spot's ground and from it across the
   ground, for stills and videos; lists film each spot once per pair, so standing eye level and aerial come from one run
   ([README: Camera height](README.md#camera-height)). Without them, the camera is where it was: about 4.4 m up and
