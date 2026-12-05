@@ -4,6 +4,8 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **The camera log reads the client where the game is installed in a folder with a space** (Steam's
+  "Neverwinter Nights"): it said the client "is not mapped" and logged no camera.
 - **A spot's camera turns round exactly the point asked for** (or, off the walkmesh, the walkable point dir_load
   picks): it follows an invisible placeable there instead of the walker, which the server moved up to a metre to where
   a creature fits. The camera log gives it as `server.pivot`.
