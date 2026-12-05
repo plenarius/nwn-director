@@ -1386,3 +1386,15 @@ class FilmingOptions(unittest.TestCase):
             d.start_client(args, '/game', '/c', None)
         env = popen.call_args[1]['env']
         self.assertEqual((env['LD_PRELOAD'], env['FAKETIME']), ('/x/libfaketimeMT.so.1', '+0 x0.25'))
+
+    def test_spot_cameras_pair_eyes_and_distances(self):
+        self.assertIsNone(d.spot_cameras(None, None))
+        cams = d.spot_cameras('1.7,30', '6,20')
+        self.assertEqual([c[0] for c in cams], ['eye1p7-d6', 'eye30-d20'])
+        self.assertEqual(len(d.spot_cameras('1.7,10,30', '6')), 3)
+        with self.assertRaises(SystemExit):
+            d.spot_cameras('1.7,30', '6,8,10')
+        shot = {'name': 'a-1-2', 'kind': 'spot'}
+        self.assertEqual(d.with_camera(shot, cams[1], True)['name'], 'a-1-2-eye30-d20')
+        self.assertEqual(d.with_camera(shot, cams[1], False)['name'], 'a-1-2')
+        self.assertIs(d.with_camera(shot, None, True), shot)

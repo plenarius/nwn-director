@@ -106,6 +106,14 @@ STILLS_SETTINGS = {
     ('graphics.framelimiter.background', 'target-fps'): '10',
 }
 
+# --slow: the frame limiter counts in game time, so on a clock slowed ten times its 10 frames a second were one a real
+# second: off, the client draws as fast as it can, every frame a new one. Texture animations on: they are what a
+# slowed clock is for.
+SLOW_SETTINGS = {
+    ('graphics.framelimiter', 'enabled'): 'false',
+    ('graphics.texture-animations', 'enabled'): 'true',
+}
+
 # Films off screen (VirtualGL): the film settings, at most 60 frames a second, which is what is recorded. Xvfb has no
 # window manager, so the client may count itself in the background or not interactive (48 by default): 60 there too.
 OFFSCREEN_SETTINGS = {
@@ -502,6 +510,35 @@ def spot_camera(eye=None, out=None):
         die(f'--eye {eye:g} --distance {out:g} puts the camera {dist:.1f} m from its pivot, {pivot:g} m over the '
             f'spot; the game allows 1 to {CAMERA_MAX_DIST:.0f}')
     return {'dist': round(dist, 3), 'pitch': round(pitch, 3), 'pivot': round(pivot, 3)}
+
+
+def spot_cameras(eyes, outs):
+    """--eye and --distance (each a comma-separated list, or None) as spot cameras, pairwise (a single value goes
+    with each of the other's): [(label, camera)], or None when neither is given."""
+    def numbers(text, option):
+        if text is None:
+            return [None]
+        try:
+            return [float(v) for v in text.split(',')]
+        except ValueError:
+            die(f'{option} is metres, or a comma-separated list of them')
+    e, o = numbers(eyes, '--eye'), numbers(outs, '--distance')
+    if eyes is None and outs is None:
+        return None
+    if len(e) != len(o) and 1 not in (len(e), len(o)):
+        die('--eye and --distance give one value, or as many as each other (paired in order)')
+    n = max(len(e), len(o))
+    e, o = e * n if len(e) == 1 else e, o * n if len(o) == 1 else o
+    return [(f'eye{SPOT_EYE if a is None else a:g}-d{SPOT_OUT if b is None else b:g}'.replace('.', 'p'),
+             spot_camera(a, b)) for a, b in zip(e, o)]
+
+
+def with_camera(shot, cam, named):
+    """shot with a spot camera from spot_cameras (None: as it is), its label added to its name when named."""
+    if not cam:
+        return shot
+    label, camera = cam
+    return {**shot, 'camera': camera, **({'name': f"{shot['name']}-{label}"} if named else {})}
 
 
 def spot_shot(area, git, where_, event=None, scene=False):
@@ -1425,11 +1462,12 @@ def prepare(args, game, work):
                 shot['hour'], shot['runInto'] = flight_clock(shot.pop('nightfall'), look_hours(ifo))
         else:
             shot = walk_shot(area, git) if kind == 'walk' else spot_shot(area, git, where_, event, kind == 'scene')
-            if kind == 'spot' and getattr(args, 'spot_camera', None):
-                shot['camera'] = args.spot_camera
         if kind == 'walk' and len(shot['stops']) < 2:
             log(f'{area} has no exits to walk between; it will be skipped')
-        for s in shots_in_looks(shot, own.get(id(where_), looks), args.look_table, look_hours(ifo), consts, copies):
+        cams = getattr(args, 'spot_cameras', None) if kind == 'spot' else None
+        for s in (s for c in (cams or [None]) for s in shots_in_looks(
+                with_camera(shot, c, len(cams or ()) > 1), own.get(id(where_), looks), args.look_table,
+                look_hours(ifo), consts, copies)):
             if s['area'] not in areas:
                 areas[s['area']] = copy_area(areas[area], args.look_table[s['look']['id']], s['area'], unpacked)
             if 'look' in s:     # a look sets the time: a flight's nightfall is for flights without one
@@ -1704,6 +1742,8 @@ def prepare_client(args):
             os.symlink(os.path.realpath(src), dst)
     cpu = args.stills or getattr(args, 'cpu', False)
     settings = {**CLIENT_SETTINGS, **(STILLS_SETTINGS if cpu else OFFSCREEN_SETTINGS if args.vglrun else {})}
+    if getattr(args, 'slow', None):
+        settings.update(SLOW_SETTINGS)
     if args.local:
         settings.update(LOCAL_SETTINGS)
         settings[('server.net', 'port')] = str(args.port)
@@ -2673,12 +2713,13 @@ def main():
                    help='spots as N stills (one every 360/N degrees), and flights as N stills evenly along the flight '
                         '(the first key to the last), with a contact sheet, instead of a video, drawn on the CPU in a '
                         'virtual display: no GPU, and your desktop is left alone')
-    f.add_argument('--eye', type=float, metavar='METRES',
-                   help=f"a spot's camera this high over the spot's ground (default {SPOT_EYE:.1f}; 1.7: standing eye "
-                        'level), looking at a point 1 m over the spot (level, from lower); stills and videos')
-    f.add_argument('--distance', type=float, metavar='METRES',
-                   help=f"a spot's camera this far from the spot across the ground (default {SPOT_OUT:.1f}); the "
-                        'camera is at most 40 m from the point it looks at')
+    f.add_argument('--eye', metavar='METRES[,METRES...]',
+                   help=f"spots' (and events') camera this high over the spot's ground (default {SPOT_EYE:.1f}; 1.7: "
+                        'standing eye level), looking at a point 1 m over the spot (level, from lower); stills and '
+                        'videos. A list films each spot once per height, paired in order with --distance')
+    f.add_argument('--distance', metavar='METRES[,METRES...]',
+                   help=f"spots' camera this far from the spot across the ground (default {SPOT_OUT:.1f}); the camera "
+                        'is at most 40 m from the point it looks at')
     f.add_argument('--no-fog', action='store_true',
                    help="film with the areas' fog off and drawn out to 1000 m (default: the area's fog and far clip, "
                         'or the look\'s)')
@@ -2740,8 +2781,7 @@ def main():
             die(f'no character at {args.character}')
         if not 1 <= args.fps <= 60:
             die('--fps is 1 to 60')
-        args.spot_camera = spot_camera(args.eye, args.distance) \
-            if args.eye is not None or args.distance is not None else None
+        args.spot_cameras = spot_cameras(args.eye, args.distance)
         if args.slow is not None:
             if not 0.01 <= args.slow < 1:
                 die('--slow is a factor from 0.01 to just under 1 (0.1: ten times slower)')
