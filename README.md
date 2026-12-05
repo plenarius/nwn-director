@@ -173,13 +173,14 @@ two places: the **server** (the `STILL` line dir_load writes) and the **client's
 |---|---|---|
 | `still`, `shot`, `angle` | director.py | the still's file, its shot's name, and which of the N angles |
 | `server.area`, `server.area_tag` | server | the area's resref and tag |
-| `server.walker.position`, `.facing` | server | the invisible walker the camera follows (`GetPosition`, `GetFacing`). Not always the spot asked for: a spot off the walkmesh (a cliff, a wall) is moved to the nearest walkable place within 5 m |
+| `server.walker.position`, `.facing` | server | the invisible walker (`GetPosition`, `GetFacing`). The server puts a creature where its body fits, up to a metre from where it was asked to |
+| `server.pivot` | server | a spot's pivot, the invisible placeable its camera follows: the spot, or, off the walkmesh (a cliff, a wall), the first walkable point on rings 1 to 5 m round it, every 30 degrees from east (dir_load's `Dir_Ground`), on the ground |
 | `server.asked` | server | the camera dir_load asked for: `direction` (degrees, 0 east, 90 north), `distance` (m), `pitch` (degrees from straight down) |
 | `client.eye` | client | the eye, x y z in area metres, as drawn |
 | `client.orientation` | client | the camera's rotation, a quaternion w x y z; the camera looks down its own −z |
 | `client.fov`, `client.clip` | client | the view angle (degrees) and the near and far clip (m) |
-| `client.follow.target` | client | the client's copy of the walker's position |
-| `client.follow.offset` | client | the pivot's offset from it (x y z, m): the camera height, 1.0 or 1.25 m up so far |
+| `client.follow.target` | client | the client's copy of what the camera follows (a spot's pivot, else the walker) |
+| `client.follow.offset` | client | the pivot's offset from it (x y z, m): the camera height, 1.0 m up but in flights |
 | `client.follow.distance`, `.yaw`, `.pitch` | client | the distance and angles the client is asked to keep; its yaw is the SetCameraFacing direction − 90 |
 | `client.unread` | client | why the camera couldn't be read (instead of the rest): a Windows client, another client build, no area yet |
 | `derived.looking`, `.looking_direction`, `.looking_pitch` | worked out | the way the camera looks, from `orientation` alone |
