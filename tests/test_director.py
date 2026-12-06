@@ -1034,6 +1034,102 @@ class SharedMachine(unittest.TestCase):
         self.assertIn('client stopped (exit 1)', str(e.exception.code))
         slog.close()
 
+    def slots(self, n):
+        """NWN_DIRECTOR_SLOTS=n, with the slots' locks in the test's folder; SLOT back to 1 after."""
+        env = mock.patch.dict(os.environ, {d.SLOTS_VAR: str(n)})
+        lock = mock.patch.object(d, 'slot_lock', lambda k: os.path.join(self.dir, f'slot{k}.lock'))
+        for p in (env, lock):
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(setattr, d, 'SLOT', 1)
+
+    def test_slots_first_free_then_full(self):
+        self.slots(2)
+        with mock.patch('sys.argv', ['director.py', 'film']):
+            a = d.machine_lock(0)
+            self.addCleanup(a.close)
+            self.assertEqual(d.SLOT, 1)
+            b = d.machine_lock(0)
+            self.addCleanup(b.close)
+            self.assertEqual(d.SLOT, 2)
+            with self.assertRaises(SystemExit) as e:
+                d.machine_lock(0)
+        self.assertIn('all 2 slots', str(e.exception.code))
+        a.close()
+        d.machine_lock(0).close()
+        self.assertEqual(d.SLOT, 1)
+
+    def test_desktop_run_takes_slot_one_only(self):
+        self.slots(2)
+        a = d.machine_lock(0)
+        self.addCleanup(a.close)
+        with self.assertRaises(SystemExit):
+            d.machine_lock(0, desktop=True)
+
+    def test_one_slot_is_the_old_lock(self):
+        self.assertEqual(d.slot_lock(1), d.CLIENT_LOCK)
+        self.assertEqual(d.slot_lock(3), '/tmp/nwn-director-client.3.lock')
+        with mock.patch.dict(os.environ, {d.SLOTS_VAR: ''}):
+            self.assertEqual(d.client_slots(), 1)
+        for bad in ('0', 'two', '-1'):
+            with mock.patch.dict(os.environ, {d.SLOTS_VAR: bad}), self.assertRaises(SystemExit):
+                d.client_slots()
+
+    def test_slot_names(self):
+        self.addCleanup(setattr, d, 'SLOT', 1)
+        names = lambda: (d.container_name(), d.work_prefix(), d.work_prefix('gui'), d.wine_prefix(False),  # noqa: E731
+                         d.slotted(d.SINK))
+        self.assertEqual(names(), ('nwn-director', 'work-', 'gui-', d.WINE_PREFIX, 'nwn-director'))
+        d.SLOT = 2
+        self.assertEqual(names(), ('nwn-director-2', 'work2-', 'gui2-', d.WINE_PREFIX + '-2', 'nwn-director-2'))
+        self.assertEqual(d.client_env(types.SimpleNamespace(), {})[d.CLIENT_MARK], '2')
+
+    def test_remove_dead_runs_of_free_slots_only(self):
+        # Slot 2's run cleans its own slot and any slot no run holds (4 is above NWN_DIRECTOR_SLOTS); slot 3 is busy.
+        self.slots(2)
+        held = open(d.slot_lock(3), 'w')
+        self.addCleanup(held.close)
+        d.fcntl.flock(held, d.fcntl.LOCK_EX | d.fcntl.LOCK_NB)
+        for name in ('work-abc', 'work2-def', 'gui2-ghi', 'work3-jkl', 'work4-mno', 'areas-x'):
+            os.makedirs(os.path.join(self.dir, name, 'client'))
+        d.SLOT = 2
+        docker = []
+        with mock.patch.object(d.subprocess, 'run', lambda cmd, **k: docker.append(cmd)), \
+                mock.patch.object(d.shutil, 'which', return_value='/usr/bin/docker'), \
+                mock.patch.object(d, 'remove_server_files', lambda image, work: None):
+            d.remove_dead_runs(self.dir, 'img')
+        self.assertEqual(sorted(x for x in os.listdir(self.dir) if not x.endswith('.lock')), ['areas-x', 'work3-jkl'])
+        self.assertEqual([c[-1] for c in docker], ['nwn-director', 'nwn-director-2', 'nwn-director-4'])
+        self.assertEqual(d.SLOT, 2)
+        # The free slots' locks were let go.
+        for n in (1, 4):
+            with open(d.slot_lock(n)) as f:
+                d.fcntl.flock(f, d.fcntl.LOCK_EX | d.fcntl.LOCK_NB)
+
+    def test_default_out_folders_differ(self):
+        cwd = os.getcwd()
+        os.chdir(self.dir)
+        self.addCleanup(os.chdir, cwd)
+        with mock.patch.object(d.datetime, 'datetime', mock.Mock(**{'now.return_value.strftime.return_value': 'T'})):
+            got = [d.fresh_out(), d.fresh_out(), d.fresh_out('gui-')]
+        self.assertEqual([os.path.relpath(p, self.dir) for p in got], ['out/T', 'out/T-2', 'out/gui-T'])
+
+    def test_other_runs_clients_are_not_waited_for(self):
+        marked = subprocess.Popen(['sleep', '30'], env=dict(os.environ, **{d.CLIENT_MARK: '2'}))
+        plain = subprocess.Popen(['sleep', '30'], env={k: v for k, v in os.environ.items() if k != d.CLIENT_MARK})
+        for p in (marked, plain):
+            self.addCleanup(p.wait)
+            self.addCleanup(p.kill)
+        self.assertTrue(d.directors_client(marked.pid))
+        self.assertFalse(d.directors_client(plain.pid))
+        self.assertFalse(d.directors_client(999999999))
+
+    def test_display_owner(self):
+        with mock.patch('builtins.open', mock.mock_open(read_data='      4242\n')):
+            self.assertEqual(d.display_owner(99), 4242)
+        with mock.patch('builtins.open', side_effect=FileNotFoundError):
+            self.assertIsNone(d.display_owner(99))
+
     def test_remove_dead_runs(self):
         for name in ('work-abc', 'gui-def', 'areas-ghi'):
             os.makedirs(os.path.join(self.dir, name, 'client'))
@@ -1091,7 +1187,7 @@ class FilmCleanup(unittest.TestCase):
         args = types.SimpleNamespace(
             stills=0, cpu=False, desktop=False, vglrun=None, game=None, windows=False, out=os.path.join(t, 'out'),
             lock_wait=0, time_limit=0, image='img', local=local, client_dir=None, user_dir=os.path.join(t, 'user'),
-            keep_server=False, seconds=5, shot_specs=[], fps=30, master=False, cd_key=None)
+            keep_server=False, seconds=5, shot_specs=[], fps=30, master=False, cd_key=None, port=None)
 
         def prepare(a, game, work):
             os.makedirs(os.path.join(work, 'home', 'modules'))
@@ -1120,7 +1216,7 @@ class FilmCleanup(unittest.TestCase):
         client, xvfb = object(), object()
         patches = {
             'find_vglrun': lambda v: 'vglrun', 'check_tools': lambda a: None, 'find_game': lambda g, w=False: t,
-            'machine_lock': lambda w: None, 'stop_on_signals': lambda l: None, 'prepare': prepare,
+            'machine_lock': lambda w, **k: None, 'stop_on_signals': lambda l: None, 'prepare': prepare,
             'start_server': lambda a, h: None, 'ServerLog': lambda *a: mock.Mock(),
             'start_display': lambda size: xvfb, 'start_sink': lambda: 'module-7',
             'stop_sink': lambda m: calls['sink'].append(m), 'prepare_client': prepare_client,

@@ -11,7 +11,6 @@ on the server, opens a window with the keyboard or mouse, and saves the screen o
 <window>-<state>.png, a contact sheet and manifest.json. `gui-compare` puts two such runs side by side with a
 difference score for each shot, so a reviewer looks only at what changed.
 """
-import datetime
 import json
 import os
 import re
@@ -705,14 +704,15 @@ def cmd_gui(args):
             d.die(f'--only {args.only}: no such windows in {args.shots}')
     scales = parse_scales(args.scale)
     haks, tlk = hak_list(args)
-    out = os.path.abspath(args.out or os.path.join('out', 'gui-' + datetime.datetime.now().strftime('%Y%m%d-%H%M%S')))
+    out = os.path.abspath(args.out) if args.out else d.fresh_out('gui-')
     os.makedirs(out, exist_ok=True)
     cache = os.path.expanduser('~/.cache/nwn-director')
     os.makedirs(cache, exist_ok=True)
     args.lock = d.machine_lock(args.lock_wait)   # held until the run ends
+    args.port = args.port or 5121 + d.SLOT - 1
     d.stop_on_signals(args.time_limit)
     d.remove_dead_runs(cache, args.image)
-    work = tempfile.mkdtemp(prefix='gui-', dir=cache)
+    work = tempfile.mkdtemp(prefix=d.work_prefix('gui'), dir=cache)
     args.client_dir = args.client_dir or os.path.join(work, 'client')
     user = os.path.expanduser(args.user_dir)
     os.environ.setdefault('NWN_HOME', user if os.path.isdir(user) else work)
@@ -733,7 +733,7 @@ def cmd_gui(args):
     finally:
         d.cleanup(lambda: d.remove_key_copy(args),
                   lambda: slog.close() if slog else None,
-                  lambda: subprocess.run(['docker', 'rm', '-f', d.CONTAINER], capture_output=True),
+                  lambda: subprocess.run(['docker', 'rm', '-f', d.container_name()], capture_output=True),
                   lambda: d.remove_server_files(args.image, work),
                   lambda: d.save_client_logs(args.client_dir, out),
                   lambda: shutil.rmtree(work, ignore_errors=True))
@@ -870,7 +870,7 @@ def add_commands(sub, user_dir, image):
     g.add_argument('--client-dir',
                    help="the client's own user folder, kept between runs (default: a fresh one each run, removed "
                         'after)')
-    g.add_argument('--port', type=int, default=5121, help='server port on 127.0.0.1 (5121)')
+    g.add_argument('--port', type=int, help='server port on 127.0.0.1 (5121; 5122 in slot 2 and so on)')
     g.add_argument('--image', default=image, help=f'server Docker image ({image})')
     d.add_machine_options(g)
     g.set_defaults(func=cmd_gui)

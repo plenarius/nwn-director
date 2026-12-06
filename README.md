@@ -628,10 +628,17 @@ NWN_ROOT=/path/to/game ./director.py film mymodule.mod --local --stills 4 \
 - **`--local`** plays the module on the client's own server (`+TestNewModule`) instead of the server in Docker: no
   Docker, no CD key (nothing is checked online) and no `--character` (a pregenerated one is the cameraman, unless you
   give one). Its server's log is the client's (`logs/nwclientLog1.txt`, copied into the out folder).
-- **One game client at a time.** A run holds a lock (`/tmp/nwn-director-client.lock`, shared by every user) while its
-  client runs, and waits for another run's, and for any other game client on the machine, to finish (`--lock-wait`, 0
-  to fail at once, saying whose it is). A client that has died but whose parent hasn't reaped it (a zombie) isn't
-  waited for.
+- **One game client at a time**, unless `NWN_DIRECTOR_SLOTS` says more. A run holds a slot's lock while its client
+  runs: slot 1's is `/tmp/nwn-director-client.lock` (shared by every user, and by copies of nwn-director from before
+  slots), slot n's `/tmp/nwn-director-client.<n>.lock`. It takes the first free slot, and waits for one to come free,
+  and then for any game client not started by nwn-director, to finish (`--lock-wait`, 0 to fail at once, saying whose
+  they are). A client that has died but whose parent hasn't reaped it (a zombie) isn't waited for.
+- **More than one client at once** (`NWN_DIRECTOR_SLOTS=2` or more, on a machine with the cores for it): each run
+  has its slot's own work folder name (`work-`, `work2-`, ...), server container (`nwn-director`, `nwn-director-2`),
+  port (5121, 5122, ... unless `--port`), sound sink and Wine folder, so runs never remove or stop each other's. What
+  a killed run left is removed by the next run in its slot, or by any run while that slot is free. A
+  film on your desktop (not off screen) only takes slot 1: there is one desktop. Each client checks its CD key online
+  unless `--local`, so give runs without `--local` keys of their own.
 - **A time limit** (`--time-limit`, 2 hours by default): the run stops, as it does on Ctrl-C or SIGTERM, killing its
   client (outright: it ignores SIGTERM) and its virtual display. Its cleanup runs to the end whatever fails in it (the
   CD key copy goes first), and a second Ctrl-C doesn't cut it short. If nwn-director itself is killed, the client and
