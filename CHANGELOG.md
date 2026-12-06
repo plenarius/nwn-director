@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **No more ragged hole in the ground beside a shot's pivot**: the client's keyholing cut the ground between the camera
+  and the hidden cameraman, which stood there, and showed what was under it (white, or dark). It is off for the
+  cameraman's client.
 - **`NWN_DIRECTOR_SLOTS`: more than one game client at once** on a machine with the cores for it, each run in the
   first free slot with its own work folder, server container and port, sound sink and Wine folder
   ([README: On a shared machine](README.md#on-a-shared-machine)). 1 by default, as before.
