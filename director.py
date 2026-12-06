@@ -152,9 +152,17 @@ def run(cmd, **kw):
 
 # ---------------------------------------------------------------- sharing a machine
 
-# One game client at a time on a machine: on a server several people or agents share, two clients fought over the CPU,
-# the CD key and each other's folders. A run holds this lock (flock: let go however the run ends) while its client runs.
+# One game client at a time on a machine unless NWN_DIRECTOR_SLOTS says more: on a server several people or agents
+# share, two clients fought over the CPU, the CD key and each other's folders. A run holds a slot's lock (flock: let go
+# however the run ends) while its client runs; everything it shares with other runs (the work folder's name, the
+# server's container and port, the sound sink, the Wine folder) is its slot's own. Slot 1 keeps the old lock's name,
+# so a copy of nwn-director from before slots still waits for it.
 CLIENT_LOCK = '/tmp/nwn-director-client.lock'
+SLOTS_VAR = 'NWN_DIRECTOR_SLOTS'
+# The slot this run holds (machine_lock sets it).
+SLOT = 1
+# In the client's environment: other_clients knows another run's client by it.
+CLIENT_MARK = 'NWN_DIRECTOR_CLIENT'
 CLIENT_NAME = 'nwmain-linux'
 # The Windows client under Wine (--windows) shows up under this name.
 WINDOWS_CLIENT_NAME = 'nwmain.exe'
@@ -188,17 +196,59 @@ def client_parent(pid):
         return str(pid)
 
 
+def slot_lock(n):
+    """Slot n's lock file."""
+    return CLIENT_LOCK if n == 1 else f'/tmp/nwn-director-client.{n}.lock'
+
+
+def client_slots():
+    """How many game clients may run at once on this machine: NWN_DIRECTOR_SLOTS, 1 by default."""
+    text = os.environ.get(SLOTS_VAR, '').strip() or '1'
+    if not text.isdigit() or int(text) < 1:
+        die(f'{SLOTS_VAR}={text}: a whole number of game clients, 1 or more')
+    return int(text)
+
+
+def slotted(name, sep='-'):
+    """name as this run's slot has it: as it is in slot 1, name<sep><slot> in the others."""
+    return name if SLOT == 1 else f'{name}{sep}{SLOT}'
+
+
+def container_name():
+    return slotted(CONTAINER)
+
+
+def directors_client(pid):
+    """Whether process pid is another nwn-director run's client: marked in its environment (CLIENT_MARK; readable
+    only for our own user's processes), or its parent is a director.py or gui.py (another user's run)."""
+    try:
+        with open(f'/proc/{pid}/environ', 'rb') as f:
+            if any(e.startswith(CLIENT_MARK.encode() + b'=') for e in f.read().split(b'\0')):
+                return True
+    except OSError:
+        pass
+    try:
+        with open(f'/proc/{pid}/stat', encoding='utf-8', errors='replace') as f:
+            ppid = f.read().rsplit(')', 1)[1].split()[1]
+        with open(f'/proc/{ppid}/cmdline', 'rb') as f:
+            cmd = f.read().split(b'\0')
+    except (OSError, IndexError):
+        return False
+    return any(os.path.basename(c) in (b'director.py', b'gui.py') for c in cmd[:3])
+
+
 def other_clients(ours=()):
-    """PIDs of game clients running on this machine (by process name), but ours. A dead client whose parent hasn't
-    reaped it (a zombie: a tool that killed its client and never waited) keeps its name but isn't running, and could
-    keep a run waiting for as long as that parent lives."""
+    """PIDs of game clients running on this machine (by process name), but ours and other nwn-director runs' (each
+    holds a slot of its own). A dead client whose parent hasn't reaped it (a zombie: a tool that killed its client and
+    never waited) keeps its name but isn't running, and could keep a run waiting for as long as that parent lives."""
     pids = []
     for p in os.listdir('/proc'):
         if p.isdigit() and int(p) not in ours:
             try:
                 with open(f'/proc/{p}/comm', encoding='utf-8', errors='replace') as f:
                     name = f.read().strip()
-                if name in (CLIENT_NAME, WINDOWS_CLIENT_NAME) and process_state(p) not in ('Z', 'X', None):
+                if name in (CLIENT_NAME, WINDOWS_CLIENT_NAME) and process_state(p) not in ('Z', 'X', None) \
+                        and not directors_client(p):
                     pids.append(int(p))
             except OSError:
                 pass
@@ -225,32 +275,52 @@ def open_lock_file(path):
         return fd
 
 
-def machine_lock(wait, path=CLIENT_LOCK):
-    """Take the machine's one-client lock, waiting up to wait seconds (0: not at all) for the run that holds it and
-    then for any client not started by nwn-director. Dies if they don't finish in time. Returns the lock's file, which
-    must stay open for the run."""
+def machine_lock(wait, path=None, desktop=False):
+    """Take a free slot's lock (NWN_DIRECTOR_SLOTS of them, the first free one; path: that one lock only; desktop:
+    slot 1 only, as there is one desktop), waiting up to wait seconds (0: not at all) for a run to let one go and then
+    for any client not started by nwn-director. Sets SLOT. Dies if they don't finish in time. Returns the lock's file,
+    which must stay open for the run."""
+    global SLOT
     end = time.time() + wait
-    fd = open_lock_file(path)
-    f = os.fdopen(fd, 'r+')
+    slots = [(1, path)] if path else [(n, slot_lock(n)) for n in range(1, 1 + (1 if desktop else client_slots()))]
+    files = [(n, os.fdopen(open_lock_file(p), 'r+')) for n, p in slots]
     told = False
-    while True:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    held = None
+    while not held:
+        for n, f in files:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = n, f
+                break
+            except BlockingIOError:
+                pass
+        if held:
             break
-        except BlockingIOError:
+        holders = []
+        for _, f in files:
             f.seek(0)
-            holder = f.read().strip() or 'another run'
-            if time.time() >= end:
-                die(f'another game client run holds {path} ({holder}); --lock-wait to wait longer')
-            if not told:
-                log(f'waiting for another game client run to finish ({holder})')
-                told = True
-            time.sleep(min(5.0, max(0.1, end - time.time())))
+            holders.append(f.read().strip() or 'another run')
+        holder = '; '.join(holders)
+        where = slots[0][1] if len(slots) == 1 else f'all {len(slots)} slots ({SLOTS_VAR})'
+        if time.time() >= end:
+            for _, f in files:
+                f.close()
+            die(f'another game client run holds {where} ({holder}); --lock-wait to wait longer')
+        if not told:
+            log(f'waiting for another game client run to finish ({holder})')
+            told = True
+        time.sleep(min(5.0, max(0.1, end - time.time())))
+    SLOT, f = held
+    for _, other in files:
+        if other is not f:
+            other.close()
     f.seek(0)
     f.truncate()
     f.write(f'PID {os.getpid()}, user {os.environ.get("USER", os.getuid())}, since '
             f'{datetime.datetime.now():%H:%M:%S}: {" ".join(sys.argv[:2])}\n')
     f.flush()
+    if len(slots) > 1:
+        log(f'game client slot {SLOT} of {len(slots)}')
     told = []
     while others := other_clients():
         if time.time() >= end:
@@ -263,13 +333,21 @@ def machine_lock(wait, path=CLIENT_LOCK):
     return f
 
 
+def work_prefix(kind='work'):
+    """A run's work folder's name before its random part: work- (gui-) in slot 1, work<n>- in slot n, so that a run
+    only ever removes its own slot's folders (and a copy of nwn-director from before slots, holding slot 1's lock,
+    leaves other slots' alone)."""
+    return f'{slotted(kind, "")}-'
+
+
 def remove_dead_runs(cache, image=None, container=True):
-    """What runs killed outright left (they had no cleanup): their work folders (with the client folder and any CD key
-    copy) and the server container. A Docker run's work folder holds the server's files, owned by root, which only a
-    container can remove. Only called with the machine's lock held, so no run of film or gui is using any of it."""
-    dead = glob.glob(os.path.join(cache, 'work-*')) + glob.glob(os.path.join(cache, 'gui-*'))
+    """What runs of this slot killed outright left (they had no cleanup): their work folders (with the client folder
+    and any CD key copy) and the server container. A Docker run's work folder holds the server's files, owned by root,
+    which only a container can remove. Only called with the slot's lock held, so no run of film or gui is using any of
+    it."""
+    dead = glob.glob(os.path.join(cache, work_prefix() + '*')) + glob.glob(os.path.join(cache, work_prefix('gui') + '*'))
     if dead and container and image and shutil.which('docker'):
-        subprocess.run(['docker', 'rm', '-f', CONTAINER], capture_output=True)
+        subprocess.run(['docker', 'rm', '-f', container_name()], capture_output=True)
     for work in dead:
         log(f'removing {work}, left by a run that was killed')
         if image and shutil.which('docker'):
@@ -340,7 +418,7 @@ def put_key(args, cdir):
 
 def client_env(args, env):
     """The client's environment: no crash dialog to hang on, and the --cd-key's key."""
-    env = dict(env, NWN_SILENT_CRASH_HANDLER='1')
+    env = dict(env, NWN_SILENT_CRASH_HANDLER='1', **{CLIENT_MARK: str(SLOT)})
     if getattr(args, 'game_key', None):
         env['BDX_KEY_GAME_KEY'] = args.game_key
     return env
@@ -1556,8 +1634,8 @@ def prepare(args, game, work):
 # ---------------------------------------------------------------- server
 
 def start_server(args, home):
-    subprocess.run(['docker', 'rm', '-f', CONTAINER], capture_output=True)
-    cmd = ['docker', 'run', '-d', '--name', CONTAINER,
+    subprocess.run(['docker', 'rm', '-f', container_name()], capture_output=True)
+    cmd = ['docker', 'run', '-d', '--name', container_name(),
            '-p', f'127.0.0.1:{args.port}:{args.port}/udp',
            '-v', f'{home}:/nwn/home',
            '-v', f'{os.path.realpath(args.hak_dir)}:/nwn/home/hak:ro',
@@ -1576,19 +1654,18 @@ class ServerLog:
     """The server's log, line by line, as the image mirrors it to stdout. Read on a thread, so
     waiting for a line can time out."""
 
-    where, client = 'docker logs nwn-director', None
+    where, client = 'docker logs', None
 
     def __init__(self, path=None, client=None):
         """Docker's log of the server; or with path, the client's log file (--local: the server runs in the client,
         and its log ends when the client does)."""
         self.queue = queue.Queue()
         self.proc, self.path, self.client, self.closed = None, path, client, False
-        if path:
-            self.where = f"the client's log, {path}"
+        self.where = f"the client's log, {path}" if path else f'docker logs {container_name()}'
         if path:
             threading.Thread(target=self._tail, daemon=True).start()
         else:
-            self.proc = subprocess.Popen(['docker', 'logs', '-f', CONTAINER], stdout=subprocess.PIPE,
+            self.proc = subprocess.Popen(['docker', 'logs', '-f', container_name()], stdout=subprocess.PIPE,
                                          stderr=subprocess.STDOUT, text=True, errors='replace')
             threading.Thread(target=self._read, daemon=True).start()
 
@@ -1798,22 +1875,25 @@ def vault_character(cdir, character):
     shutil.copy2(character, os.path.join(vault, VAULT_NAME))
 
 
-# --windows: the Wine folder the Windows client runs in, made on first use and kept between runs.
+# --windows: the Wine folder the Windows client runs in, made on first use and kept between runs; one per slot, as
+# stop_wine ends every process in it.
 WINE_PREFIX = os.path.expanduser('~/.cache/nwn-director/wine')
 
 
-def wine_prefix():
-    """WINE_PREFIX, made with wineboot when it isn't there yet (about 10 seconds)."""
-    if not os.path.exists(os.path.join(WINE_PREFIX, 'system.reg')):
-        log(f'making the Wine folder for the Windows client: {WINE_PREFIX}')
-        os.makedirs(WINE_PREFIX, exist_ok=True)
-        run(['wineboot', '-i'], env=dict(os.environ, WINEPREFIX=WINE_PREFIX, WINEDEBUG='-all'), capture_output=True)
-    return WINE_PREFIX
+def wine_prefix(make=True):
+    """This slot's Wine folder (WINE_PREFIX, -<n> in slot n), made with wineboot when it isn't there yet (about 10
+    seconds)."""
+    prefix = slotted(WINE_PREFIX)
+    if make and not os.path.exists(os.path.join(prefix, 'system.reg')):
+        log(f'making the Wine folder for the Windows client: {prefix}')
+        os.makedirs(prefix, exist_ok=True)
+        run(['wineboot', '-i'], env=dict(os.environ, WINEPREFIX=prefix, WINEDEBUG='-all'), capture_output=True)
+    return prefix
 
 
 def stop_wine():
     """End the Wine folder's processes once the client has gone (wineserver lingers a few seconds otherwise)."""
-    subprocess.run(['wineserver', '-k'], env=dict(os.environ, WINEPREFIX=WINE_PREFIX), capture_output=True)
+    subprocess.run(['wineserver', '-k'], env=dict(os.environ, WINEPREFIX=wine_prefix(False)), capture_output=True)
 
 
 def client_binary(game, windows=False):
@@ -1845,7 +1925,7 @@ def start_client(args, game, cdir, logfile):
     elif args.vglrun:
         cmd = vgl_command(args.vglrun) + cmd
         # The game's sound (OpenAL) into the director's own sink, or nowhere: never out of your speakers.
-        env.update({'ALSOFT_DRIVERS': 'pulse', 'PULSE_SINK': SINK} if args.sink else {'ALSOFT_DRIVERS': 'null'})
+        env.update({'ALSOFT_DRIVERS': 'pulse', 'PULSE_SINK': args.sink} if args.sink else {'ALSOFT_DRIVERS': 'null'})
     if getattr(args, 'slow', None):
         # The whole game (client and, with --local, its server) on a slowed clock: libfaketime's clocks run at
         # `slow` of real time (README: A slowed clock). Sound only into --sound's file, which is written in game time:
@@ -1921,10 +2001,10 @@ def start_sink():
     # A run killed outright left its sink loaded: unload it (and any other of ours) before making this run's.
     mods = subprocess.run(['pactl', 'list', 'short', 'modules'], capture_output=True, text=True).stdout
     for line in mods.splitlines():
-        if f'sink_name={SINK}' in line.split('\t', 2)[-1].split():
+        if f'sink_name={slotted(SINK)}' in line.split('\t', 2)[-1].split():
             subprocess.run(['pactl', 'unload-module', line.split('\t', 1)[0]], capture_output=True)
-    done = subprocess.run(['pactl', 'load-module', 'module-null-sink', f'sink_name={SINK}',
-                           f'sink_properties=device.description={SINK}'], capture_output=True, text=True)
+    done = subprocess.run(['pactl', 'load-module', 'module-null-sink', f'sink_name={slotted(SINK)}',
+                           f'sink_properties=device.description={slotted(SINK)}'], capture_output=True, text=True)
     return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
 
 
@@ -2011,6 +2091,15 @@ STILLS_SIZE = '960x540'
 FILM_SIZE = '1920x1080'
 
 
+def display_owner(n):
+    """The PID in display n's lock file (/tmp/.X<n>-lock), or None."""
+    try:
+        with open(f'/tmp/.X{n}-lock', encoding='ascii', errors='replace') as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
 def start_display(size):
     """A virtual X display of its own for the client (stills, films off screen): sets DISPLAY, returns the server.
     Numbers from 99 up, past any in use or left behind; one taken between the look and the start is passed over."""
@@ -2023,7 +2112,9 @@ def start_display(size):
         for _ in range(50):
             if xvfb.poll() is not None:
                 break
-            if os.path.exists(f'/tmp/.X11-unix/X{n}'):
+            # Ours only if its lock names our Xvfb: two runs starting at once both try the same number, and the
+            # loser saw the winner's socket.
+            if os.path.exists(f'/tmp/.X11-unix/X{n}') and display_owner(n) == xvfb.pid:
                 os.environ['DISPLAY'] = f':{n}'
                 return xvfb
             time.sleep(0.1)
@@ -2647,7 +2738,10 @@ def cmd_film(args):
     game = find_game(args.game, args.windows)
     out = os.path.abspath(args.out or os.path.join('out', datetime.datetime.now().strftime('%Y%m%d-%H%M%S')))
     os.makedirs(out, exist_ok=True)
-    args.lock = machine_lock(args.lock_wait)   # held until the run ends
+    offscreen = bool(args.stills or args.cpu or args.vglrun)
+    args.lock = machine_lock(args.lock_wait, desktop=not offscreen)   # held until the run ends
+    # Each slot's server (Docker's, or with --local the client's own) on a port of its own.
+    args.port = args.port or 5121 + SLOT - 1
     stop_on_signals(args.time_limit)
 
     # The module's copy (unpacked and packed: twice its size) on disk, not in /tmp, which is in memory on some systems.
@@ -2655,7 +2749,7 @@ def cmd_film(args):
     os.makedirs(cache, exist_ok=True)
     # A --local run removes an earlier Docker run's files too (with a container), but leaves any server running.
     remove_dead_runs(cache, args.image, container=not args.local)
-    work = tempfile.mkdtemp(prefix='work-', dir=cache)
+    work = tempfile.mkdtemp(prefix=work_prefix(), dir=cache)
     # A client folder of this run's own unless one is given: nothing of an earlier run's (its settings, the module it
     # played, its logs) or of another run's.
     args.client_dir = args.client_dir or os.path.join(work, 'client')
@@ -2679,7 +2773,7 @@ def cmd_film(args):
         elif args.vglrun:
             xvfb = start_display(FILM_SIZE)
             sink_module = start_sink()
-            args.sink = SINK if sink_module else None
+            args.sink = slotted(SINK) if sink_module else None
             how = ' (drawing on the GPU through VirtualGL, in a virtual display' + \
                   ('' if args.sink else '; no sound: no sink of its own') + ')'
         else:
@@ -2702,7 +2796,6 @@ def cmd_film(args):
 
         launch()
         size = STILLS_SIZE if args.stills or args.cpu else FILM_SIZE if args.vglrun else screen_size()
-        offscreen = bool(args.stills or args.cpu or args.vglrun)
         if args.local:
             slog = ServerLog(os.path.join(cdir, 'logs', 'nwclientLog1.txt'), clients[-1])
         # (--local: no second try; its server, and its log, end with the client)
@@ -2729,7 +2822,7 @@ def cmd_film(args):
 
         def stop_server():
             if not args.keep_server and not args.local:
-                subprocess.run(['docker', 'rm', '-f', CONTAINER], capture_output=True)
+                subprocess.run(['docker', 'rm', '-f', container_name()], capture_output=True)
                 remove_server_files(args.image, work)
 
         cleanup(stop_clients,
@@ -2894,7 +2987,7 @@ def main():
     f.add_argument('--client-dir',
                    help="the cameraman client's own user folder, kept between runs (default: a fresh one each run, "
                         'removed after)')
-    f.add_argument('--port', type=int, default=5121, help='server port on 127.0.0.1 (5121)')
+    f.add_argument('--port', type=int, help='server port on 127.0.0.1 (5121; 5122 in slot 2 and so on)')
     f.add_argument('--image', default=SERVER_IMAGE, help=f'server Docker image ({SERVER_IMAGE})')
     f.add_argument('--keep-server', action='store_true', help='leave the server running afterwards')
     f.add_argument('--script-log', action='store_true',
