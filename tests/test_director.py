@@ -566,6 +566,23 @@ class Looks(unittest.TestCase):
             with self.subTest(look=look), self.assertRaises(SystemExit):
                 d.look_script('x', look, self.hours, self.consts)
 
+    def test_time_of_day(self):
+        self.assertEqual(d.parse_times('Dawn, 7,dusk'), ['dawn', 7, 'dusk'])
+        for bad in ('teatime', '24', '-1', 'dawn,', '7.5'):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                d.parse_times(bad)
+        shot = {'name': 'a-1-2', 'area': 'a', 'kind': 'spot'}
+        dawn, seven = d.shots_at_times(shot, ['dawn', 7], self.hours)
+        self.assertEqual((dawn['name'], dawn['hour'], dawn['runInto']), ('a-1-2-dawn', 6, {'hour': 5, 'minute': 1,
+                                                                                         'second': 58}))
+        self.assertEqual((seven['name'], seven['hour']), ('a-1-2-7', 7))
+        self.assertNotIn('runInto', seven)
+        self.assertEqual(d.shots_at_times(shot, ['night'], self.hours), [{**shot, 'hour': 0}])
+        self.assertEqual(d.shots_at_times(shot, None, self.hours), [shot])
+        # A look or a flight's nightfall keeps its own time.
+        for own in ({**shot, 'look': {'hour': 18}}, {**shot, 'hour': 17, 'runInto': {'hour': 18}}):
+            self.assertEqual(d.shots_at_times(own, ['dawn'], self.hours), [own])
+
     def test_names(self):
         looks = d.load_looks(d.LOOKS_FILE)
         self.assertEqual(d.look_names('none, storm,storm', looks), [None, 'storm'])

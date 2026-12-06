@@ -10,6 +10,8 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 - **Two runs starting at once each get a virtual display of their own**: the second could take the first's.
 - **Two runs starting in the same second each get an out folder of their own** (`out/<date-time>-2`): they wrote into
   the same one.
+- **`--time TIME[,TIME...]`: films at a time of day** (dawn, day, dusk, night or an hour), in the area's own light
+  ([README: Time of day](README.md#time-of-day)).
 - **A run no longer waits on a dead game client**: a client another tool killed but never reaped stays in the process
   list (a zombie) under its name, and a run waited on it for as long as that tool lived, up to `--lock-wait`. The wait
   now names who started each client it waits for, and ends within 2 seconds of the last one going.

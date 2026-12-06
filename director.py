@@ -4,7 +4,7 @@
     director.py film MODULE.mod [--areas AREA[,AREA...]] [--spot AREA@X,Y[/FACING]|AREA@TAG ...]
                                 [--event AREA@X,Y=CODE|AREA@TAG=CODE ...] [--scene AREA@X,Y=CODE|AREA@TAG=CODE ...]
                                 [--flight FILE ...] [--stills N]
-                                [--look LOOK[,LOOK...]]
+                                [--look LOOK[,LOOK...]] [--time TIME[,TIME...]]
                                 --character CHAR.bic [options]
     director.py areas MODULE.mod
 
@@ -1363,6 +1363,47 @@ def bgr(colour):
     return ((n & 0xff) << 16) | (n & 0xff00) | (n >> 16)
 
 
+TIMES = ('dawn', 'day', 'dusk', 'night')
+
+
+def clock(time_, hours, what='--time'):
+    """A time (dawn, day, dusk, night, or an hour 0 to 23) as a shot's clock: {"hour"}, and for dawn "runInto". Dies
+    on anything else, saying what it was."""
+    hour = hours[time_] if time_ in TIMES else time_
+    if not isinstance(hour, int) or isinstance(hour, bool) or not 0 <= hour <= 23:
+        die(f'{what} is dawn, day, dusk, night or an hour (0 to 23), not {time_!r}')
+    out = {'hour': hour}
+    if time_ == 'dawn':
+        # The client shows the dawn sky only as the clock runs into dawn: entering at dawn shows the day's. So the
+        # cameraman enters at dawn (the tiles' day and night follow the hour the area is entered in), and as the camera
+        # rolls the clock goes back to two seconds before it (dir_load).
+        out['runInto'] = {'hour': (hour - 1) % 24, 'minute': hours.get('minutes', 2) - 1, 'second': 58}
+    return out
+
+
+def parse_times(text):
+    """--time's list: names as they are, hours as numbers. Dies on anything else."""
+    times = []
+    for t in (text or '').split(','):
+        t = t.strip().lower()
+        if t in TIMES:
+            times.append(t)
+        elif t.isdigit() and 0 <= int(t) <= 23:
+            times.append(int(t))
+        else:
+            die(f'--time {text}: dawn, day, dusk, night or an hour (0 to 23), comma-separated')
+    return times
+
+
+def shots_at_times(shot, times, hours):
+    """The shot once at each --time (none: as it is), its time added to its name when there are several. A shot in a
+    look, or a flight with its own nightfall, keeps its own time."""
+    if not times or 'look' in shot or 'runInto' in shot:
+        return [shot]
+    return [{**shot, **clock(t, hours), **({'name': f'{shot["name"]}-{t}'} if len(times) > 1 else {})}
+            for t in times]
+
+
 def look_script(lid, look, hours, consts):
     """A look as dir_load reads it (a shot's "look"): the time as an hour, colours as numbers, nwscript.nss constants'
     names as their values. Only what the look has: dir_load leaves the rest as it is."""
@@ -1373,16 +1414,7 @@ def look_script(lid, look, hours, consts):
             return consts[v]
         die(f'look {lid}: {what} is a number or an nwscript.nss constant, not {v!r}')
 
-    time_ = look.get('time', 'day')
-    hour = hours[time_] if time_ in ('dawn', 'day', 'dusk', 'night') else time_
-    if not isinstance(hour, int) or isinstance(hour, bool) or not 0 <= hour <= 23:
-        die(f'look {lid}: time is dawn, day, dusk, night or an hour (0 to 23), not {time_!r}')
-    out = {'id': lid, 'hour': hour}
-    if time_ == 'dawn':
-        # The client shows the dawn sky only as the clock runs into dawn: entering at dawn shows the day's. So the
-        # cameraman enters at dawn (the tiles' day and night follow the hour the area is entered in), and as the camera
-        # rolls the clock goes back to two seconds before it (dir_load).
-        out['runInto'] = {'hour': (hour - 1) % 24, 'minute': hours.get('minutes', 2) - 1, 'second': 58}
+    out = {'id': lid, **clock(look.get('time', 'day'), hours, f'look {lid}: time')}
     if 'sky' in look:
         out['sky'] = const(look['sky'], 'sky')
     if 'fog' in look:
@@ -1611,8 +1643,16 @@ def prepare(args, game, work):
             if 'look' in s:     # a look sets the time: a flight's nightfall is for flights without one
                 s.pop('hour', None)
                 s.pop('runInto', None)
-            s['name'] = unique_name(s['name'], {x['name'] for x in shots})
-            shots.append(s)
+            for t in shots_at_times(s, getattr(args, 'times', None), look_hours(ifo)):
+                t['name'] = unique_name(t['name'], {x['name'] for x in shots})
+                shots.append(t)
+    if getattr(args, 'times', None):
+        for area in sorted({s['area'] for s in shots if 'look' not in s}):
+            are = gff(areas[area] + '.are')
+            if not are.get('DayNightCycle', {}).get('value', 0):
+                always = 'night' if are.get('IsNight', {}).get('value') else 'day'
+                log(f'{area} has no day and night cycle (always {always}): --time sets its clock, but its light '
+                    'stays as it is')
     if copies:
         log(f'{len(copies)} area copies for looks')
         ifo.setdefault('Mod_Area_list', {'type': 'list', 'value': []})['value'].extend(
@@ -3008,6 +3048,9 @@ def main():
     f.add_argument('--look', metavar='LOOK[,LOOK...]',
                    help='film every shot in each of these looks (looks.json: golden-hour, misty-dawn, moonlit, storm; '
                         'none: as without), in a copy of its area with the look\'s light')
+    f.add_argument('--time', metavar='TIME[,TIME...]',
+                   help='film every shot at each of these times of day: dawn, day, dusk, night (the module\'s own '
+                        'hours) or an hour 0 to 23, in the area\'s own light (10:00 without; a look keeps its own)')
     f.add_argument('--looks', dest='looks_file', default=LOOKS_FILE, metavar='FILE',
                    help='another looks file (looks.json)')
     f.add_argument('--sky', action='append', default=[], metavar='LOOK=ROW',
@@ -3071,6 +3114,7 @@ def main():
         args.shot_specs = shot_specs(args)
         args.look_table = load_looks(args.looks_file, args.sky)
         args.looks = look_names(args.look, args.look_table)
+        args.times = parse_times(args.time) if args.time else None
     args.func(args)
 
 
