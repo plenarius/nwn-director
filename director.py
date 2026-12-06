@@ -341,18 +341,53 @@ def work_prefix(kind='work'):
 
 
 def remove_dead_runs(cache, image=None, container=True):
-    """What runs of this slot killed outright left (they had no cleanup): their work folders (with the client folder
-    and any CD key copy) and the server container. A Docker run's work folder holds the server's files, owned by root,
-    which only a container can remove. Only called with the slot's lock held, so no run of film or gui is using any of
-    it."""
-    dead = glob.glob(os.path.join(cache, work_prefix() + '*')) + glob.glob(os.path.join(cache, work_prefix('gui') + '*'))
-    if dead and container and image and shutil.which('docker'):
-        subprocess.run(['docker', 'rm', '-f', container_name()], capture_output=True)
-    for work in dead:
-        log(f'removing {work}, left by a run that was killed')
-        if image and shutil.which('docker'):
-            remove_server_files(image, work)
-        shutil.rmtree(work, ignore_errors=True)
+    """What runs killed outright left (they had no cleanup): their work folders (with the client folder and any CD key
+    copy) and the server container. A Docker run's work folder holds the server's files, owned by root, which only a
+    container can remove. This run's slot's, and any other slot's whose lock is free (taken for the cleanup, then let
+    go): a slot no run is using, above NWN_DIRECTOR_SLOTS too, so nothing waits for that slot to be used again."""
+    global SLOT
+    slots = {}
+    for path in glob.glob(os.path.join(cache, '*-*')):
+        m = re.fullmatch(r'(?:work|gui)(\d*)-.*', os.path.basename(path))
+        if m and os.path.isdir(path):
+            slots.setdefault(int(m.group(1) or 1), []).append(path)
+    ours = SLOT
+    for n, dead in sorted(slots.items()):
+        lock = None
+        if n != ours:
+            lock = os.fdopen(open_lock_file(slot_lock(n)), 'r+')
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                lock.close()
+                continue   # a run is using that slot
+        try:
+            SLOT = n   # the slot's own container name
+            if container and image and shutil.which('docker'):
+                subprocess.run(['docker', 'rm', '-f', container_name()], capture_output=True)
+            for work in dead:
+                log(f'removing {work}, left by a run that was killed')
+                if image and shutil.which('docker'):
+                    remove_server_files(image, work)
+                shutil.rmtree(work, ignore_errors=True)
+        finally:
+            SLOT = ours
+            if lock:
+                lock.close()
+
+
+def fresh_out(prefix=''):
+    """A new out folder, out/<prefix><date-time>, with -2, -3 added if a run started in the same second has it."""
+    base = os.path.abspath(os.path.join('out', prefix + datetime.datetime.now().strftime('%Y%m%d-%H%M%S')))
+    os.makedirs(os.path.dirname(base), exist_ok=True)
+    for n in range(1, 1000):
+        path = base if n == 1 else f'{base}-{n}'
+        try:
+            os.mkdir(path)
+            return path
+        except FileExistsError:
+            continue
+    die(f'no free out folder like {base}')
 
 
 def stop_on_signals(limit):
@@ -2736,7 +2771,7 @@ def cmd_film(args):
             die('the screen is locked; unlock it and run again')
     check_tools(args)
     game = find_game(args.game, args.windows)
-    out = os.path.abspath(args.out or os.path.join('out', datetime.datetime.now().strftime('%Y%m%d-%H%M%S')))
+    out = os.path.abspath(args.out) if args.out else fresh_out()
     os.makedirs(out, exist_ok=True)
     offscreen = bool(args.stills or args.cpu or args.vglrun)
     args.lock = machine_lock(args.lock_wait, desktop=not offscreen)   # held until the run ends

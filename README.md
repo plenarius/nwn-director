@@ -635,7 +635,8 @@ NWN_ROOT=/path/to/game ./director.py film mymodule.mod --local --stills 4 \
   they are). A client that has died but whose parent hasn't reaped it (a zombie) isn't waited for.
 - **More than one client at once** (`NWN_DIRECTOR_SLOTS=2` or more, on a machine with the cores for it): each run
   has its slot's own work folder name (`work-`, `work2-`, ...), server container (`nwn-director`, `nwn-director-2`),
-  port (5121, 5122, ... unless `--port`), sound sink and Wine folder, so runs never remove or stop each other's. A
+  port (5121, 5122, ... unless `--port`), sound sink and Wine folder, so runs never remove or stop each other's. What
+  a killed run left is removed by the next run in its slot, or by any run while that slot is free. A
   film on your desktop (not off screen) only takes slot 1: there is one desktop. Each client checks its CD key online
   unless `--local`, so give runs without `--local` keys of their own.
 - **A time limit** (`--time-limit`, 2 hours by default): the run stops, as it does on Ctrl-C or SIGTERM, killing its

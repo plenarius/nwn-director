@@ -1084,13 +1084,35 @@ class SharedMachine(unittest.TestCase):
         self.assertEqual(names(), ('nwn-director-2', 'work2-', 'gui2-', d.WINE_PREFIX + '-2', 'nwn-director-2'))
         self.assertEqual(d.client_env(types.SimpleNamespace(), {})[d.CLIENT_MARK], '2')
 
-    def test_remove_dead_runs_of_own_slot_only(self):
-        self.addCleanup(setattr, d, 'SLOT', 1)
-        for name in ('work-abc', 'work2-def', 'gui2-ghi', 'work3-jkl'):
+    def test_remove_dead_runs_of_free_slots_only(self):
+        # Slot 2's run cleans its own slot and any slot no run holds (4 is above NWN_DIRECTOR_SLOTS); slot 3 is busy.
+        self.slots(2)
+        held = open(d.slot_lock(3), 'w')
+        self.addCleanup(held.close)
+        d.fcntl.flock(held, d.fcntl.LOCK_EX | d.fcntl.LOCK_NB)
+        for name in ('work-abc', 'work2-def', 'gui2-ghi', 'work3-jkl', 'work4-mno', 'areas-x'):
             os.makedirs(os.path.join(self.dir, name, 'client'))
         d.SLOT = 2
-        d.remove_dead_runs(self.dir)
-        self.assertEqual(sorted(os.listdir(self.dir)), ['work-abc', 'work3-jkl'])
+        docker = []
+        with mock.patch.object(d.subprocess, 'run', lambda cmd, **k: docker.append(cmd)), \
+                mock.patch.object(d.shutil, 'which', return_value='/usr/bin/docker'), \
+                mock.patch.object(d, 'remove_server_files', lambda image, work: None):
+            d.remove_dead_runs(self.dir, 'img')
+        self.assertEqual(sorted(x for x in os.listdir(self.dir) if not x.endswith('.lock')), ['areas-x', 'work3-jkl'])
+        self.assertEqual([c[-1] for c in docker], ['nwn-director', 'nwn-director-2', 'nwn-director-4'])
+        self.assertEqual(d.SLOT, 2)
+        # The free slots' locks were let go.
+        for n in (1, 4):
+            with open(d.slot_lock(n)) as f:
+                d.fcntl.flock(f, d.fcntl.LOCK_EX | d.fcntl.LOCK_NB)
+
+    def test_default_out_folders_differ(self):
+        cwd = os.getcwd()
+        os.chdir(self.dir)
+        self.addCleanup(os.chdir, cwd)
+        with mock.patch.object(d.datetime, 'datetime', mock.Mock(**{'now.return_value.strftime.return_value': 'T'})):
+            got = [d.fresh_out(), d.fresh_out(), d.fresh_out('gui-')]
+        self.assertEqual([os.path.relpath(p, self.dir) for p in got], ['out/T', 'out/T-2', 'out/gui-T'])
 
     def test_other_runs_clients_are_not_waited_for(self):
         marked = subprocess.Popen(['sleep', '30'], env=dict(os.environ, **{d.CLIENT_MARK: '2'}))

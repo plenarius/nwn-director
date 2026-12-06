@@ -11,7 +11,6 @@ on the server, opens a window with the keyboard or mouse, and saves the screen o
 <window>-<state>.png, a contact sheet and manifest.json. `gui-compare` puts two such runs side by side with a
 difference score for each shot, so a reviewer looks only at what changed.
 """
-import datetime
 import json
 import os
 import re
@@ -705,7 +704,7 @@ def cmd_gui(args):
             d.die(f'--only {args.only}: no such windows in {args.shots}')
     scales = parse_scales(args.scale)
     haks, tlk = hak_list(args)
-    out = os.path.abspath(args.out or os.path.join('out', 'gui-' + datetime.datetime.now().strftime('%Y%m%d-%H%M%S')))
+    out = os.path.abspath(args.out) if args.out else d.fresh_out('gui-')
     os.makedirs(out, exist_ok=True)
     cache = os.path.expanduser('~/.cache/nwn-director')
     os.makedirs(cache, exist_ok=True)
