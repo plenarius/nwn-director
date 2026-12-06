@@ -1734,7 +1734,7 @@ class ServerLog:
     """The server's log, line by line, as the image mirrors it to stdout. Read on a thread, so
     waiting for a line can time out."""
 
-    where, client = 'docker logs', None
+    where, client, last = 'docker logs', None, ''   # last: the last line read, to say where a stalled client stopped
 
     def __init__(self, path=None, client=None):
         """Docker's log of the server; or with path, the client's log file (--local: the server runs in the client,
@@ -1787,6 +1787,7 @@ class ServerLog:
                 die(f'the game client stopped (exit {self.client.returncode}); see client.log and logs/ in the out '
                     'folder')
             die(f'the server stopped; see {self.where}')
+        self.last = line or self.last
         return line
 
     def wait_for(self, pattern, timeout, fatal=True):
@@ -2458,13 +2459,15 @@ def cmd_areas(args):
 JOIN_WAIT = 120
 
 
-def log_in(slog, size, screenshot=None, raise_window=True, restart=None, slow=None):
+def log_in(slog, size, screenshot=None, raise_window=True, restart=None, slow=None, local=False):
     """Get the cameraman into the game: once the client has joined the server, click Play on the character list (its
     only character is selected; the panel is a fixed size, centred, at the default interface scale), again every few
     seconds until the cameraman is in (a slow client may not have listed it yet). Dies saying why if it doesn't get
-    in, with the screen saved to screenshot if given. restart: starts the client again
-    (stopping the one running), tried once if it doesn't join: now and then the server can't check the client's CD
-    key with Beamdog's master server ("unable to verify your password") and refuses it, and a second try gets in."""
+    in, with the screen saved to screenshot if given. restart: starts the client again (stopping the one running),
+    tried once if it doesn't join, and returns the log to read from then on (None: the same): now and then the server
+    can't check the client's CD key with Beamdog's master server ("unable to verify your password") and refuses it,
+    and a --local client can stall before its own server is up (README: On a shared machine); a second try gets in.
+    Returns the log read."""
     def fail(why):
         if screenshot:
             grab(screenshot, size)
@@ -2474,12 +2477,13 @@ def log_in(slog, size, screenshot=None, raise_window=True, restart=None, slow=No
     stretch = 1 / (slow or 1)
     joined = slog.wait_for(r'Joined as Player', JOIN_WAIT * stretch, fatal=False)
     if not joined and restart:
-        log(f'the client has not joined the server in {JOIN_WAIT} s; starting it again')
-        restart()
-        joined = slog.wait_for(r'Joined as Player', JOIN_WAIT, fatal=False)
+        log(f'the client has not joined the server in {JOIN_WAIT} s (its log last said: {slog.last or "nothing"}); '
+            'starting it again')
+        slog = restart() or slog
+        joined = slog.wait_for(r'Joined as Player', JOIN_WAIT * stretch, fatal=False)
     if not joined:
-        fail('the cameraman never got into the game: it never logged in (is the CD key in a game elsewhere? '
-             '"still in use")')
+        fail('the cameraman never got into the game: it never logged in (the client\'s log last said: '
+             f'{slog.last or "nothing"}' + (')' if local else '; is the CD key in a game elsewhere? "still in use")'))
     w, h = (int(n) for n in size.split('x'))
     for attempt in range(20):
         time.sleep(4 if attempt == 0 else 6)
@@ -2489,7 +2493,7 @@ def log_in(slog, size, screenshot=None, raise_window=True, restart=None, slow=No
         time.sleep(0.5)
         subprocess.run(['xdotool', 'mousemove', str(w - 1), str(h - 1)])
         if slog.wait_for(r'DIRECTOR: cameraman in', 10 * stretch, fatal=False):
-            return
+            return slog
     fail('the cameraman never got into the game: it logged in but Play did nothing (the click missed?)')
 
 
@@ -2885,11 +2889,28 @@ def cmd_film(args):
 
         launch()
         size = STILLS_SIZE if args.stills or args.cpu else FILM_SIZE if args.vglrun else screen_size()
+        client_log = os.path.join(cdir, 'logs', 'nwclientLog1.txt')
         if args.local:
-            slog = ServerLog(os.path.join(cdir, 'logs', 'nwclientLog1.txt'), clients[-1])
-        # (--local: no second try; its server, and its log, end with the client)
-        log_in(slog, size, screenshot=os.path.join(out, 'no-cameraman.png') if offscreen else None,
-               raise_window=not offscreen, restart=None if args.local else launch, slow=getattr(args, 'slow', None))
+            slog = ServerLog(client_log, clients[-1])
+
+        def relaunch():
+            # --local: the server is the client's own, so its log starts again with the new client; the stalled
+            # client's log is kept beside it (out/logs).
+            nonlocal slog
+            if not args.local:
+                return launch()
+            for client in clients:
+                stop_process(client)
+            slog.close()
+            if os.path.exists(client_log):
+                os.replace(client_log, os.path.join(cdir, 'logs', 'nwclientLog1-first-try.txt'))
+            launch()
+            slog = ServerLog(client_log, clients[-1])
+            return slog
+
+        slog = log_in(slog, size, screenshot=os.path.join(out, 'no-cameraman.png') if offscreen else None,
+                      raise_window=not offscreen, restart=relaunch, slow=getattr(args, 'slow', None),
+                      local=args.local)
         if args.stills:
             take_stills(slog, out, db, clients[-1], None if args.windows else client_binary(game))
         else:

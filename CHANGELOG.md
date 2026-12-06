@@ -4,6 +4,11 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **A `--local` client that doesn't join its own server within 2 minutes is started again once**, as one the Docker
+  server refuses already was: on a busy machine one of two clients started together stalled before its server was up,
+  and the run failed. The run's log, and the error if the second try stalls too, say what the client's log last said;
+  the first try's log is kept (`logs/nwclientLog1-first-try.txt`). The error no longer suggests a CD key in use, which
+  `--local` doesn't check.
 - **The camera log says where the cameraman stood** (`server.cameraman`, `cameraman_distance`, and in the run's log),
   as it does the walker and the pivot ([README: The camera log](README.md#the-camera-log)).
 - **No more ragged hole in the ground beside a shot's pivot**: the client's keyholing cut the ground between the camera

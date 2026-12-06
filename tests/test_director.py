@@ -222,20 +222,31 @@ class WaitForAngle(unittest.TestCase):
 class LogIn(unittest.TestCase):
     """log_in against a made-up server log: each wait for "Joined" gives the next of joins (None: not joined)."""
 
-    def run_log_in(self, joins):
+    def run_log_in(self, joins, new_log=False, **kw):
+        """The restarts log_in made, and the waits for "Joined" (log, timeout); new_log: a restart gives a new log, as
+        --local's does (the client's own server's log starts again)."""
         joins = list(joins)
-        restarts = []
+        restarts, waits = [], []
 
         class FakeLog:
+            last = 'Resolving masterserver address.'
+
             def wait_for(self, pattern, timeout, fatal=True):
                 if 'Joined' in pattern:
+                    waits.append((self, timeout))
                     return joins.pop(0) if joins else None
                 return 'DIRECTOR: cameraman in: Bardo'
 
+        def restart():
+            restarts.append(1)
+            return FakeLog() if new_log else None
+
+        first = FakeLog()
         with mock.patch.object(d, 'subprocess', mock.Mock()), mock.patch.object(d, 'grab', mock.Mock()), \
                 mock.patch.object(d.time, 'sleep', lambda s: None), mock.patch.object(d, 'log', lambda m: None):
-            d.log_in(FakeLog(), '960x540', raise_window=False,
-                     restart=lambda: restarts.append(1))
+            got = d.log_in(first, '960x540', raise_window=False, restart=restart, **kw)
+        self.assertIs(got, waits[-1][0])   # the log read from then on
+        self.waits, self.first = waits, first
         return len(restarts)
 
     def test_joins_first_time(self):
@@ -243,12 +254,30 @@ class LogIn(unittest.TestCase):
 
     def test_refused_once_then_restarted_and_in(self):
         self.assertEqual(self.run_log_in([None, 'director (KEY1) Joined as Player 1']), 1)
+        self.assertIs(self.waits[1][0], self.first)
+
+    def test_local_stalled_once_then_restarted_on_its_new_log(self):
+        # --local: the client's own server's log starts again with the new client, and is the one read after.
+        self.assertEqual(self.run_log_in([None, 'director () Joined as Player 1'], new_log=True, local=True), 1)
+        self.assertIsNot(self.waits[1][0], self.first)
+
+    def test_slow_stretches_both_waits(self):
+        self.run_log_in([None, 'director () Joined as Player 1'], new_log=True, local=True, slow=0.5)
+        self.assertEqual([t for _, t in self.waits], [2 * d.JOIN_WAIT] * 2)
 
     def test_never_joins(self):
         with self.assertRaises(SystemExit) as e:
             self.run_log_in([None, None])
         self.assertIn('never logged in', str(e.exception))
+        self.assertIn('last said: Resolving masterserver address.', str(e.exception))
+        self.assertIn('CD key', str(e.exception))
 
+    def test_local_never_joins_no_key_hint(self):
+        # --local checks no CD key: the error says where the client stopped, not that its key may be in use.
+        with self.assertRaises(SystemExit) as e:
+            self.run_log_in([None, None], new_log=True, local=True)
+        self.assertIn('last said: Resolving masterserver address.', str(e.exception))
+        self.assertNotIn('CD key', str(e.exception))
 
 
 class StillsDb(unittest.TestCase):
@@ -1063,6 +1092,7 @@ class SharedMachine(unittest.TestCase):
         with self.assertRaises(SystemExit) as e:
             slog.next(5)
         self.assertIn('client stopped (exit 1)', str(e.exception.code))
+        self.assertEqual(slog.last, '[x] DIRECTOR: module loaded')   # what a stalled client last said
         slog.close()
 
     def slots(self, n):
