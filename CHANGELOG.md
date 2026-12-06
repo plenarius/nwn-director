@@ -4,6 +4,8 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **The camera log says where the cameraman stood** (`server.cameraman`, `cameraman_distance`, and in the run's log),
+  as it does the walker and the pivot ([README: The camera log](README.md#the-camera-log)).
 - **No more ragged hole in the ground beside a shot's pivot**: the client's keyholing cut the ground between the camera
   and the hidden cameraman, which stood there, and showed what was under it (white, or dark). It is off for the
   cameraman's client.

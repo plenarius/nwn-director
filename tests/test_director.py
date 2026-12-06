@@ -1446,6 +1446,19 @@ class CameraLog(unittest.TestCase):
             self.assertAlmostEqual(got, direction, places=1)
             self.assertAlmostEqual(pitch, 68.0, places=1)
 
+    def test_cameraman_in_record(self):
+        # Where the hidden cameraman stood: the client draws things round the player (its keyhole cut the ground).
+        man = {'position': [14.0, 24.0, 5.0], 'facing': 90.0, 'area': 'cliffs3'}
+        server = {'walker': {'position': [14.0, 20.0, 5.0], 'facing': 0.0}, 'cameraman': man}
+        cam = d.read_camera(client_with_camera())
+        rec = json.loads(json.dumps(d.camera_record('a-00.png', 'a', 0, server, cam)))
+        self.assertEqual(rec['server']['cameraman'], man)
+        self.assertAlmostEqual(rec['cameraman_distance'], 4.0)
+        self.assertIn('the cameraman 4.00 m from the walker', d.camera_summary(rec))
+        rec = d.camera_record('a-00.png', 'a', 0, {**server, 'pivot': [14.0, 21.0, 5.0]}, cam)
+        self.assertAlmostEqual(rec['cameraman_distance'], 3.0)
+        self.assertIn('the cameraman 3.00 m from the pivot', d.camera_summary(rec))
+
     def test_record_is_json(self):
         server = {'area': 'cliffs3', 'walker': {'position': [14.0, 20.0, 5.0], 'facing': 0.0},
                   'asked': {'direction': 0.0, 'distance': 9.0, 'pitch': 68.0}}
@@ -1456,6 +1469,7 @@ class CameraLog(unittest.TestCase):
         self.assertEqual(rec['server'], server)
         self.assertAlmostEqual(rec['moved'], 1.0)
         self.assertIn('5.00 m from the pivot', d.camera_summary(rec))
+        self.assertNotIn('cameraman', d.camera_summary(rec))
         unread = d.camera_record('a-00.png', 'a', 0, None, {'unread': 'why'})
         self.assertIsNone(unread['derived'])
         self.assertIn('not read (why)', d.camera_summary(unread))

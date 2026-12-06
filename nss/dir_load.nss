@@ -895,6 +895,12 @@ void Dir_StillAsk(object oCam, object oWalker, int nShot, int nAngle)
         jStill = JsonObjectSet(jStill, "pivot",
             JsonArrayInsert(JsonArrayInsert(JsonArrayInsert(JsonArray(), JsonFloat(v.x)), JsonFloat(v.y)), JsonFloat(v.z)));
     }
+    // The cameraman stands near the shot too, and the client draws things round the player (keyholing did).
+    v = GetPosition(oCam);
+    json jCam = JsonObjectSet(JsonObject(), "position",
+        JsonArrayInsert(JsonArrayInsert(JsonArrayInsert(JsonArray(), JsonFloat(v.x)), JsonFloat(v.y)), JsonFloat(v.z)));
+    jCam = JsonObjectSet(jCam, "facing", JsonFloat(GetFacing(oCam)));
+    jStill = JsonObjectSet(jStill, "cameraman", JsonObjectSet(jCam, "area", JsonString(GetResRef(GetArea(oCam)))));
     jStill = JsonObjectSet(jStill, "asked", jAsked);
     Dir_Log("STILL " + IntToString(nAngle) + " " + JsonDump(jStill));
     // The first angle's black lifts a little after it is asked for, so that director.py, reading the log, sees the

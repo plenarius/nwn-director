@@ -184,6 +184,7 @@ two places: the **server** (the `STILL` line dir_load writes) and the **client's
 | `server.area`, `server.area_tag` | server | the area's resref and tag |
 | `server.walker.position`, `.facing` | server | the invisible walker (`GetPosition`, `GetFacing`). The server puts a creature where its body fits, up to a metre from where it was asked to |
 | `server.pivot` | server | a spot's pivot, the invisible placeable its camera follows: the spot, or, off the walkmesh (a cliff, a wall), the first walkable point on rings 1 to 5 m round it, every 30 degrees from east (dir_load's `Dir_Ground`), on the ground |
+| `server.cameraman.position`, `.facing`, `.area` | server | the hidden cameraman, the player the client draws from. It stands at the shot, so anything the client draws round the player (keyholing was a hole cut in the ground beside the pivot) shows there |
 | `server.asked` | server | the camera dir_load asked for: `direction` (degrees, 0 east, 90 north), `distance` (m), `pitch` (degrees from straight down) |
 | `client.eye` | client | the eye, x y z in area metres, as drawn |
 | `client.orientation` | client | the camera's rotation, a quaternion w x y z; the camera looks down its own −z |
@@ -195,6 +196,7 @@ two places: the **server** (the `STILL` line dir_load writes) and the **client's
 | `derived.looking`, `.looking_direction`, `.looking_pitch` | worked out | the way the camera looks, from `orientation` alone |
 | `derived.pivot`, `.distance`, `.direction`, `.pitch` | worked out | the pivot (`target` + `offset`), and the eye's distance and angles to it |
 | `derived.pulled_in` | worked out | `follow.distance` − `distance`: how far the client pulled the eye in (0 when nothing did) |
+| `cameraman_distance` | worked out | how far the cameraman stands from the pivot (or, with none, the walker), in m; also in the run's log |
 | `moved` | worked out | how far the eye moved while the still was grabbed (m; read before and after) |
 
 The client's fields are read at offsets found in the Linux client's disassembly (8193.37, `CAMERA_LAYOUT` in
