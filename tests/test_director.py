@@ -1715,3 +1715,153 @@ class Sound(unittest.TestCase):
                                   + extra, capture_output=True, text=True)
             self.assertNotEqual(done.returncode, 0)
             self.assertIn(why, done.stderr)
+
+
+class Objects(unittest.TestCase):
+    """--objects: the server's objects near a still, placed in the picture by the client's camera."""
+    # A real still's camera: 22 degrees down, looking north.
+    CAMERA = {'eye': [13.2, 17.155, 6.371], 'orientation': [0.829037606716156, 0.5591928958892822, 0, 0],
+              'fov': 45, 'clip': [0.1, 100]}
+
+    def ahead(self, t, side=0.0, up=0.0):
+        """The point t metres along the camera's view, side metres to its right and up metres above it."""
+        w, x = self.CAMERA['orientation'][:2]
+        a = 2 * math.acos(w)
+        look, right = [0, math.sin(a), -math.cos(a)], [1, 0, 0]
+        upv = [0, math.cos(a), math.sin(a)]
+        return [e + t * l + side * r + up * u for e, l, r, u in zip(self.CAMERA['eye'], look, right, upv)]
+
+    def test_project(self):
+        x, y, depth = d.project(self.CAMERA, self.ahead(10), '960x540')
+        self.assertAlmostEqual(x, 480, places=3)
+        self.assertAlmostEqual(y, 270, places=3)
+        self.assertAlmostEqual(depth, 10, places=3)
+        # Right of the view is right in the picture, above it higher; the top edge is half the view angle up.
+        self.assertGreater(d.project(self.CAMERA, self.ahead(10, side=1), '960x540')[0], 480)
+        self.assertAlmostEqual(d.project(self.CAMERA, self.ahead(10, up=10 * math.tan(math.radians(22.5))),
+                                         '960x540')[1], 0, places=3)
+        # The same angle sideways reaches 960 * 540 / 960 = 270 pixels across (square pixels).
+        self.assertAlmostEqual(d.project(self.CAMERA, self.ahead(10, side=10 * math.tan(math.radians(22.5))),
+                                         '960x540')[0], 480 + 270, places=3)
+        self.assertIsNone(d.project(self.CAMERA, self.ahead(-5), '960x540'))
+        self.assertIsNone(d.project(self.CAMERA, self.ahead(0.05), '960x540'))
+
+    class Models:
+        def model(self, obj):
+            return obj.get('m')
+
+    def obj(self, tag, at, m=None, facing=90.0, kind='placeable', scale=1.0):
+        return {'type': kind, 'tag': tag, 'resref': tag.lower(), 'name': tag, 'position': at, 'facing': facing,
+                'm': m, 'scale': scale}
+
+    def test_objects_in_view(self):
+        cube = d.box_corners((-0.5, -0.5, 0), (0.5, 0.5, 1))
+        objects = [self.obj('FAR', self.ahead(20), 'cube'), self.obj('NEAR', self.ahead(8, side=-1), 'cube'),
+                   self.obj('BEHIND', self.ahead(-3), 'cube'), self.obj('ASIDE', self.ahead(8, side=30), 'cube'),
+                   self.obj('PAST', self.ahead(150), 'cube'),
+                   self.obj('MAN', self.ahead(12, side=2), None, kind='creature')]
+        seen = d.objects_in_view(objects, self.CAMERA, '960x540', {'cube': cube}, self.Models())
+        self.assertEqual([(o['n'], o['tag']) for o in seen], [(1, 'NEAR'), (2, 'MAN'), (3, 'FAR')])
+        near, man, far = seen
+        self.assertEqual((near['size'], man['size']), ('model', 'guessed'))
+        self.assertLess(near['box'][0], 480)
+        self.assertGreater(man['box'][0], 480)
+        # Nearer is bigger, and the number goes in its middle.
+        self.assertGreater(near['box'][2] - near['box'][0], far['box'][2] - far['box'][0])
+        self.assertTrue(near['box'][0] <= near['middle'][0] <= near['box'][2])
+        self.assertTrue(near['box'][1] <= near['middle'][1] <= near['box'][3])
+        self.assertFalse(near['partly'])
+        # Half out of the picture: its box is cut at the edge.
+        edge = self.ahead(8, side=8 * math.tan(math.radians(22.5)) * 960 / 540)
+        cut, = d.objects_in_view([self.obj('EDGE', edge, 'cube')], self.CAMERA, '960x540', {'cube': cube},
+                                 self.Models())
+        self.assertEqual(cut['box'][2], 959)
+        self.assertTrue(cut['partly'])
+
+    def test_facing_turns_the_model(self):
+        # A plank 4 m long along the model's x: across the view at facing 90, along it (narrow) at facing 0.
+        plank = d.box_corners((-2, -0.1, 0), (2, 0.1, 0.2))
+        width = {}
+        for facing in (90, 0):
+            o, = d.objects_in_view([self.obj('P', self.ahead(10), 'plank', facing=facing)], self.CAMERA, '960x540',
+                                   {'plank': plank}, self.Models())
+            width[facing] = o['box'][2] - o['box'][0]
+        self.assertGreater(width[90], 4 * width[0])
+        # And scale makes it bigger.
+        big, = d.objects_in_view([self.obj('P', self.ahead(10), 'plank', scale=2)], self.CAMERA, '960x540',
+                                 {'plank': plank}, self.Models())
+        self.assertAlmostEqual((big['box'][2] - big['box'][0]) / width[90], 2, delta=0.05)
+
+    def test_read_2da(self):
+        text = ('2DA V2.0\n\nDEFAULT: ****\n   Label  ModelName   MODELTYPE\n0  Rock   plc_rock01  ****\n'
+                '1  "Big rock"  plc_x0_bld  F\n\n')
+        rows = d.read_2da(text)
+        self.assertEqual(rows[0], {'Label': 'Rock', 'ModelName': 'plc_rock01', 'MODELTYPE': None})
+        self.assertEqual(rows[1]['Label'], 'Big rock')
+        self.assertEqual(rows[1]['ModelName'], 'plc_x0_bld')
+        self.assertEqual(d.read_2da('not a 2da'), {})
+
+    def test_ascii_points(self):
+        text = '\n'.join([
+            'node trimesh outside', 'verts 1', '  99 99 99', 'endnode',
+            'beginmodelgeom rock',
+            'node dummy rock', 'parent NULL', 'endnode',
+            'node dummy turned', 'parent rock', 'position 1 0 0', 'orientation 0 0 1 1.5707963', 'endnode',
+            'node trimesh body', 'parent turned', 'position 0 0 0', 'verts 2', '  1 0 0', '  0 0 2', 'endnode',
+            'node trimesh shadow', 'parent rock', 'render 0', 'verts 1', '  50 50 50', 'endnode',
+            'endmodelgeom rock',
+            'newanim idle rock', 'node trimesh body', 'verts 1', '  70 70 70', 'endnode', 'doneanim idle rock'])
+        pts = d.ascii_points(text)
+        self.assertEqual(len(pts), 2)
+        for got, want in zip(pts, ([1, 1, 0], [1, 0, 2])):
+            for g, w in zip(got, want):
+                self.assertAlmostEqual(g, w, places=5)
+
+    @staticmethod
+    def binary_model(verts, lo, hi, position=(5.0, 0.0, 0.0)):
+        """A compiled model of one mesh node, moved by a position controller."""
+        import struct
+        data = bytearray(800)
+        node = 100
+        struct.pack_into('<I', data, 72, node)
+        data[node + 32:node + 36] = b'rock'
+        struct.pack_into('<II', data, node + 84, 700, 1)
+        struct.pack_into('<I', data, node + 96, 720)
+        struct.pack_into('<I', data, node + 108, 0x21)
+        struct.pack_into('<IHHHB', data, 700, 8, 1, 0, 1, 3)
+        struct.pack_into('<4f', data, 720, 0.0, *position)
+        mesh = node + 112
+        struct.pack_into('<3f3f', data, mesh + 20, *lo, *hi)
+        struct.pack_into('<I', data, mesh + 108, 1)
+        struct.pack_into('<IH', data, mesh + 444, 0, len(verts))
+        raw = b''.join(struct.pack('<3f', *v) for v in verts)
+        return struct.pack('<III', 0, len(data), len(raw)) + bytes(data) + raw
+
+    def test_binary_points(self):
+        verts = [(-1, -1, 0), (1, 1, 2), (0, 0, 1)]
+        pts = d.model_points(self.binary_model(verts, (-1, -1, 0), (1, 1, 2)))
+        self.assertEqual(sorted(map(tuple, pts)), sorted((x + 5, y, z) for x, y, z in verts))
+        # Vertices outside the mesh's own box are misread: its box's corners instead.
+        pts = d.model_points(self.binary_model([(9, 9, 9)], (-1, -1, 0), (1, 1, 2)))
+        self.assertEqual(len(pts), 8)
+        self.assertEqual((min(p[0] for p in pts), max(p[0] for p in pts)), (4, 6))
+
+    def test_many_points_keep_the_edges(self):
+        nodes = {'m': (None, [0, 0, 0], [1, 0, 0, 0], [[i / 1000, 0, 0] for i in range(2001)] + [[0, 0, -3]])}
+        pts = d.extent_of(nodes)
+        self.assertEqual(len(pts), d.MODEL_POINTS)
+        self.assertEqual((min(p[0] for p in pts), max(p[0] for p in pts), min(p[2] for p in pts)), (0, 2, -3))
+
+    def test_no_camera_no_objects(self):
+        self.assertIsNone(d.write_objects('/nowhere/a-00.png', {'client': None}, [], None, '960x540'))
+
+    def test_option_checks(self):
+        for extra, said in ((['--objects'], 'for stills'),
+                            (['--stills', '2', '--objects', '0'], 'more than 0'),
+                            (['--stills', '2', '--objects', '2000'], 'more than 0'),
+                            (['--stills', '2', '--objects', '--windows'], 'Linux client')):
+            with self.subTest(extra=extra), \
+                    mock.patch('sys.argv', ['director.py', 'film', 'm.mod', '--local'] + extra), \
+                    mock.patch.object(d, 'die', side_effect=SystemExit) as die, self.assertRaises(SystemExit):
+                d.main()
+            self.assertIn(said, die.call_args[0][0])
