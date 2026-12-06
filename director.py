@@ -2684,13 +2684,17 @@ def camera_derived(camera):
 
 
 def camera_summary(record):
-    """A still's camera in a few words for the run's log: where the eye is, and how far from the pivot."""
+    """A still's camera in a few words for the run's log: where the eye is, how far from the pivot, and how far the
+    cameraman stands from the shot."""
     eye, derived = (record.get('client') or {}).get('eye'), record.get('derived')
     if not eye:
         return ': camera not read (' + (record.get('client') or {}).get('unread', '?') + ')'
     text = ': eye at ' + ','.join(f'{v:.2f}' for v in eye)
     if derived:
         text += f", {derived['distance']:.2f} m from the pivot"
+    if 'cameraman_distance' in record:
+        text += f"; the cameraman {record['cameraman_distance']:.2f} m from the " + \
+            ('pivot' if (record.get('server') or {}).get('pivot') else 'walker')
     return text
 
 
@@ -2702,6 +2706,11 @@ def camera_record(still, shot, angle, server, camera, before=None):
               'derived': camera_derived(camera) if 'unread' not in camera else None}
     if before and before.get('eye') and camera.get('eye'):
         record['moved'] = math.dist(before['eye'], camera['eye'])
+    server = server or {}
+    shot_at = server.get('pivot') or (server.get('walker') or {}).get('position')
+    cameraman = (server.get('cameraman') or {}).get('position')
+    if shot_at and cameraman:
+        record['cameraman_distance'] = math.dist(shot_at, cameraman)
     return record
 
 
