@@ -1037,6 +1037,14 @@ class SharedMachine(unittest.TestCase):
         self.assertIs(settings['game']['character-generation']['show-pregenerated'], True)
         self.assertIs(settings['server']['autosave']['enabled'], False)
 
+    def test_no_keyholing(self):
+        # The hidden cameraman's keyhole showed as a hole in the ground beside the pivot, in stills and films alike.
+        for kw in ({}, {'stills': 0, 'vglrun': '/v'}, {'stills': 0}):
+            with self.subTest(**kw):
+                cdir = d.prepare_client(self.client_args(**kw))
+                with open(os.path.join(cdir, 'settings.tml'), 'rb') as fh:
+                    self.assertIs(tomllib.load(fh)['graphics']['keyholing']['enabled'], False)
+
     def test_local_with_character_hides_pregenerated(self):
         char = os.path.join(self.dir, 'c.bic')
         open(char, 'w').close()

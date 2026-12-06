@@ -65,6 +65,9 @@ CLIENT_SETTINGS = {
     ('graphics.intro.splash', 'enabled'): 'false',
     ('graphics.movies.intro', 'enabled'): 'false',
     ('graphics.hilite', 'enabled'): 'false',
+    # Keyholing cuts a hole in the ground and walls between the camera and the player, so you can see your character:
+    # here the player is the hidden cameraman, and the hole showed as a ragged patch beside the shot's pivot.
+    ('graphics.keyholing', 'enabled'): 'false',
     ('graphics.general', 'shader-quality'): '"High Quality"',
     ('graphics.effects', 'high-quality'): 'true',
     ('graphics.lighting', 'enhanced'): 'true',
