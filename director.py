@@ -1384,14 +1384,16 @@ def clock(time_, hours, what='--time'):
 def parse_times(text):
     """--time's list: names as they are, hours as numbers. Dies on anything else."""
     times = []
-    for t in (text or '').split(','):
+    for t in text.split(','):
         t = t.strip().lower()
         if t in TIMES:
-            times.append(t)
-        elif t.isdigit() and 0 <= int(t) <= 23:
-            times.append(int(t))
+            pass
+        elif t.isascii() and t.isdigit() and 0 <= int(t) <= 23:
+            t = int(t)
         else:
             die(f'--time {text}: dawn, day, dusk, night or an hour (0 to 23), comma-separated')
+        if t not in times:
+            times.append(t)
     return times
 
 
@@ -2974,15 +2976,17 @@ def check_machine_options(args):
 
 
 def main():
-    p = argparse.ArgumentParser(description='Film NWN:EE module areas: walkthroughs, spots, events and stills.')
+    # No abbreviations: a new option (--time) would quietly take over a short form of another (--time-limit).
+    p = argparse.ArgumentParser(allow_abbrev=False,
+                                description='Film NWN:EE module areas: walkthroughs, spots, events and stills.')
     p.add_argument('--version', action='version', version='%(prog)s ' + __version__)
     sub = p.add_subparsers(dest='command', required=True)
 
-    a = sub.add_parser('areas', help="list a module's areas")
+    a = sub.add_parser('areas', allow_abbrev=False, help="list a module's areas")
     a.add_argument('module')
     a.set_defaults(func=cmd_areas)
 
-    f = sub.add_parser('film', help='film walkthroughs, spots, events or stills')
+    f = sub.add_parser('film', allow_abbrev=False, help='film walkthroughs, spots, events or stills')
     f.add_argument('module', help='the .mod to film (it is copied, never changed)')
     f.add_argument('--areas', help='walkthroughs: areas (resrefs or tags), comma-separated, in filming order')
     f.add_argument('--spot', action='append', default=[], metavar='AREA@X,Y[/FACING]|AREA@TAG',
@@ -3114,7 +3118,7 @@ def main():
         args.shot_specs = shot_specs(args)
         args.look_table = load_looks(args.looks_file, args.sky)
         args.looks = look_names(args.look, args.look_table)
-        args.times = parse_times(args.time) if args.time else None
+        args.times = parse_times(args.time) if args.time is not None else None
     args.func(args)
 
 

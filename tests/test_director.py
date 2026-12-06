@@ -567,8 +567,8 @@ class Looks(unittest.TestCase):
                 d.look_script('x', look, self.hours, self.consts)
 
     def test_time_of_day(self):
-        self.assertEqual(d.parse_times('Dawn, 7,dusk'), ['dawn', 7, 'dusk'])
-        for bad in ('teatime', '24', '-1', 'dawn,', '7.5'):
+        self.assertEqual(d.parse_times('Dawn, 7,dusk,dawn,07'), ['dawn', 7, 'dusk'])
+        for bad in ('teatime', '24', '-1', 'dawn,', '7.5', '', '\u00b2', '\u0663'):
             with self.subTest(bad=bad), self.assertRaises(SystemExit):
                 d.parse_times(bad)
         shot = {'name': 'a-1-2', 'area': 'a', 'kind': 'spot'}
@@ -582,6 +582,12 @@ class Looks(unittest.TestCase):
         # A look or a flight's nightfall keeps its own time.
         for own in ({**shot, 'look': {'hour': 18}}, {**shot, 'hour': 17, 'runInto': {'hour': 18}}):
             self.assertEqual(d.shots_at_times(own, ['dawn'], self.hours), [own])
+
+    def test_no_abbreviated_options(self):
+        # --time is not --time-limit cut short, nor the other way round.
+        with mock.patch('sys.argv', ['director.py', 'film', 'm.mod', '--time-l', '12']), \
+                mock.patch('sys.stderr'), self.assertRaises(SystemExit):
+            d.main()
 
     def test_names(self):
         looks = d.load_looks(d.LOOKS_FILE)
