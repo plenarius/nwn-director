@@ -167,15 +167,39 @@ def dies_with_us(cmd):
     return [setpriv, '--pdeathsig', 'KILL', '--'] + cmd if setpriv else cmd
 
 
+def process_state(pid):
+    """Process pid's state letter (/proc/<pid>/stat: R, S, D, Z...), or None if it has gone."""
+    try:
+        with open(f'/proc/{pid}/stat', encoding='utf-8', errors='replace') as f:
+            return f.read().rsplit(')', 1)[1].split()[0]
+    except (OSError, IndexError):
+        return None
+
+
+def client_parent(pid):
+    """Who started client pid, for the wait's message: its parent's PID and command line."""
+    try:
+        with open(f'/proc/{pid}/stat', encoding='utf-8', errors='replace') as f:
+            ppid = f.read().rsplit(')', 1)[1].split()[1]
+        with open(f'/proc/{ppid}/cmdline', 'rb') as f:
+            cmd = f.read().replace(b'\0', b' ').decode(errors='replace').strip()
+        return f'{pid}, started by {ppid}: {cmd[:80]}'
+    except (OSError, IndexError):
+        return str(pid)
+
+
 def other_clients(ours=()):
-    """PIDs of game clients running on this machine (by process name), but ours."""
+    """PIDs of game clients running on this machine (by process name), but ours. A dead client whose parent hasn't
+    reaped it (a zombie: a tool that killed its client and never waited) keeps its name but isn't running, and could
+    keep a run waiting for as long as that parent lives."""
     pids = []
     for p in os.listdir('/proc'):
         if p.isdigit() and int(p) not in ours:
             try:
                 with open(f'/proc/{p}/comm', encoding='utf-8', errors='replace') as f:
-                    if f.read().strip() in (CLIENT_NAME, WINDOWS_CLIENT_NAME):
-                        pids.append(int(p))
+                    name = f.read().strip()
+                if name in (CLIENT_NAME, WINDOWS_CLIENT_NAME) and process_state(p) not in ('Z', 'X', None):
+                    pids.append(int(p))
             except OSError:
                 pass
     return pids
@@ -227,14 +251,15 @@ def machine_lock(wait, path=CLIENT_LOCK):
     f.write(f'PID {os.getpid()}, user {os.environ.get("USER", os.getuid())}, since '
             f'{datetime.datetime.now():%H:%M:%S}: {" ".join(sys.argv[:2])}\n')
     f.flush()
-    told = False
+    told = []
     while others := other_clients():
         if time.time() >= end:
             die(f'a game client not started by nwn-director is running (PID {", ".join(map(str, others))})')
-        if not told:
-            log(f'waiting for a game client not started by nwn-director to end (PID {", ".join(map(str, others))})')
-            told = True
-        time.sleep(5)
+        if told != others:
+            log('waiting for a game client not started by nwn-director to end (PID '
+                f'{"; ".join(map(client_parent, others))})')
+            told = others
+        time.sleep(2)
     return f
 
 

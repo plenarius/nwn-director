@@ -630,7 +630,8 @@ NWN_ROOT=/path/to/game ./director.py film mymodule.mod --local --stills 4 \
   give one). Its server's log is the client's (`logs/nwclientLog1.txt`, copied into the out folder).
 - **One game client at a time.** A run holds a lock (`/tmp/nwn-director-client.lock`, shared by every user) while its
   client runs, and waits for another run's, and for any other game client on the machine, to finish (`--lock-wait`, 0
-  to fail at once, saying whose it is).
+  to fail at once, saying whose it is). A client that has died but whose parent hasn't reaped it (a zombie) isn't
+  waited for.
 - **A time limit** (`--time-limit`, 2 hours by default): the run stops, as it does on Ctrl-C or SIGTERM, killing its
   client (outright: it ignores SIGTERM) and its virtual display. Its cleanup runs to the end whatever fails in it (the
   CD key copy goes first), and a second Ctrl-C doesn't cut it short. If nwn-director itself is killed, the client and

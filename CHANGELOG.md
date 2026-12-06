@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **A run no longer waits on a dead game client**: a client another tool killed but never reaped stays in the process
+  list (a zombie) under its name, and a run waited on it for as long as that tool lived, up to `--lock-wait`. The wait
+  now names who started each client it waits for, and ends within 2 seconds of the last one going.
 - **`--sound`: the game's sound in `--cpu` films**, in step with the picture, with no sound server: the client's
   OpenAL Soft writes its sound to a file at the pace of its clock, and each shot's sound starts where the file was at
   the shot's first frame ([README: Sound](README.md#sound)). With `--slow` the sound is in game time, at its own pitch.
