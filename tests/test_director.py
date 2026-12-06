@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import types
 import unittest
@@ -896,6 +897,29 @@ class SharedMachine(unittest.TestCase):
             with self.assertRaises(SystemExit) as e:
                 d.machine_lock(0, os.path.join(self.dir, 'lock'))
         self.assertIn('4242', str(e.exception.code))
+
+    def test_dead_client_is_not_waited_for(self):
+        # A client killed by a tool that never reaps it stays in /proc as a zombie, under its name, until that tool ends.
+        fake = [sys.executable, '-c', f'open("/proc/self/comm", "w").write("{d.CLIENT_NAME}"); print(flush=True); '
+                'import time; time.sleep(30)']
+        live, dead = (subprocess.Popen(fake, stdout=subprocess.PIPE) for _ in range(2))
+        for p in (live, dead):
+            p.stdout.readline()   # named
+            self.addCleanup(p.stdout.close)
+            self.addCleanup(p.wait)
+        self.addCleanup(live.kill)
+        os.kill(dead.pid, signal.SIGKILL)
+        for _ in range(100):
+            if d.process_state(dead.pid) == 'Z':
+                break
+            time.sleep(0.05)
+        self.assertEqual(d.process_state(dead.pid), 'Z')
+        mock.patch.stopall()   # the real other_clients
+        found = d.other_clients()
+        self.assertIn(live.pid, found)
+        self.assertNotIn(dead.pid, found)
+        self.assertIsNone(d.process_state(999999999))
+        self.assertIn(f'{live.pid}, started by {os.getpid()}: ', d.client_parent(live.pid))
 
     def test_key_file(self):
         for text, key in (('[NWN1]\nYourKey=ABCDE-FGHIJ\n', 'ABCDE-FGHIJ'), ('[CDKEY]\nKey1 = KLMNO\n', 'KLMNO'),
