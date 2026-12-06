@@ -852,7 +852,8 @@ def cmd_compare(args):
 
 def add_commands(sub, user_dir, image):
     """The gui and gui-compare commands, on director.py's subparsers."""
-    g = sub.add_parser('gui', help="pictures of the game's own interface windows in each of their states")
+    g = sub.add_parser('gui', allow_abbrev=False,
+                       help="pictures of the game's own interface windows in each of their states")
     g.add_argument('source', nargs='?',
                    help='a module (.mod) whose haks and TLK to load, or haks, comma-separated (or neither: none)')
     g.add_argument('--character', required=True, help='the character to log in with (.bic)')
@@ -875,7 +876,7 @@ def add_commands(sub, user_dir, image):
     d.add_machine_options(g)
     g.set_defaults(func=cmd_gui)
 
-    c = sub.add_parser('compare', aliases=['gui-compare'],
+    c = sub.add_parser('compare', allow_abbrev=False, aliases=['gui-compare'],
                        help='two runs side by side (stills of two modules at the same spots, or two gui runs), with '
                             'what changed and by how much')
     c.add_argument('a', help='the first run (its out folder)')

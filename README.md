@@ -147,6 +147,7 @@ Options (`./director.py film --help` for all of them):
 | `--eye M[,M...]`, `--distance M[,M...]` | a spot's camera M metres over the spot's ground and M metres from it ([Camera height](#camera-height)); a list films each spot once per pair |
 | `--no-fog` | no fog in any shot (a look's too), and the far clip out to 1000 m |
 | `--slow FACTOR` | run the game on a slowed clock (0.1: ten times slower) for a video whose every frame is drawn, played at game speed ([A slowed clock](#a-slowed-clock)) |
+| `--time TIME,TIME` | film every shot at each of these times of day: `dawn`, `day`, `dusk`, `night` or an hour 0 to 23, in the area's own light ([Time of day](#time-of-day)) |
 | `--look LOOK,LOOK` | film every shot once in each of these [looks](#looks) (`none`: as without one) |
 | `--looks FILE` | another looks file instead of [looks.json](looks.json) |
 | `--sky LOOK=ROW` | film LOOK under `skyboxes.2da` row ROW instead of its own sky (repeatable) |
@@ -280,6 +281,20 @@ drawn on the CPU (`--cpu`) has none unless `--sound` is given:
   small waterfalls and music.
 - `--sound` takes the Linux client (the sound file is the Linux OpenAL Soft's), and is for videos: stills have no sound.
   On the GPU or the desktop it changes nothing.
+
+## Time of day
+
+`--time dawn,dusk` films every shot once at each time, in the area's own light and sky: a cover at sunrise, or the
+same place by day and by night. Shots are named with their time (`<name>-dawn`) when there are several.
+
+- **The hours are the module's own**: dawn and dusk are its dawn and dusk hours, day is 10:00 (if that is day there),
+  night the middle of the night. An hour (`--time 7`) is that hour, on the hour.
+- **The area must cycle day and night** (its "day/night cycle" set). One that is always day or always night keeps its
+  light; the run says so. A [look](#looks) keeps its own time, as does a flight with a `nightfall`.
+- **Dawn**: the client shows the dawn sky only as the clock runs into dawn, so the cameraman enters at dawn and the
+  clock goes back two seconds as the camera rolls (as the `misty-dawn` look does). Dawn's light is dim, close to
+  night's; dusk's sky is pink.
+- Only the clock changes (`SetTime`): no light, fog or sky of nwn-director's own. For those, use a look.
 
 ## Looks
 
