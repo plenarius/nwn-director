@@ -215,7 +215,7 @@ moving one:
 ```
 
 Before each still the server lists every placeable, creature and door within 60 m of the shot's pivot (`--objects
-30`: 30 m), at most 300, leaving out nwn-director's own. director.py reads each one's model (from its appearance
+30`: 30 m), the nearest 300 in a dense area, leaving out nwn-director's own. director.py reads each one's model (from its appearance
 row in `placeables.2da`, `appearance.2da` or `doortypes.2da`/`genericdoors.2da`, out of the game, the module's haks
 and the module), turns and scales its points as the object is placed, and projects them through the client's camera
 from [the camera log](#the-camera-log). The run's log says how many of those near it are in each still.
@@ -227,9 +227,13 @@ from [the camera log](#the-camera-log). The run's log says how many of those nea
 | `position`, `facing` | where it stands (x y z, m) and the way it faces (degrees, 0 east) |
 | `model`, `distance` | the model it is drawn with, and how far it is from the eye (m) |
 | `box` | the picture's pixels round it: x0 y0 x1 y1, from the top left, cut at the picture's edges |
-| `middle` | where its number is drawn: half its height over its position (`null` out of the picture) |
+| `base`, `middle` | the pixels of its position (a tree's foot) and of half its height over it (`null` out of the picture) |
+| `label` | where its number is drawn: at its base, else its middle, else at its box's edge toward where it stands off the picture |
 | `partly` | it reaches past the picture's edge (or behind the eye) |
 | `size` | `model`: the box is round the model's own vertices; `guessed`: a standard size, for a part-based creature (which has no single model) or a model that couldn't be read |
+
+In a dense area (a forest of placeable trees) the far ones crowd the top of the picture: a smaller radius (`--objects
+25`) keeps the labels readable.
 
 The boxes don't know what hides what: an object behind another, a wall or a waterfall still gets its box, and boxes
 overlap where objects do. The nearest is drawn last, on top. It needs the Linux client, whose camera is read
@@ -237,7 +241,8 @@ overlap where objects do. The nearest is drawn last, on top. It needs the Linux 
 
 Checked on an area with five boulders placed round a spot: the four in front of the camera were numbered nearest
 first, each box round its rock as drawn, the one hidden behind another boxed where it stood, and the one behind the
-camera left out.
+camera left out. In a forest of 615 placeable trees, `--objects 1000` logged exactly the 300 nearest; each near tree's
+number sat at its foot (on a slope a little below, where the tree is placed in the ground).
 
 ## Camera height
 

@@ -927,6 +927,15 @@ int Dir_GffInt(json jGff, string sField)
     return JsonGetInt(JsonObjectGet(JsonObjectGet(jGff, sField), "value"));
 }
 
+// A placeable, creature or door for --objects: not the cameraman or nwn-director's own.
+int Dir_StillObject(object o, object oCam)
+{
+    int nType = GetObjectType(o);
+    string sTag = GetTag(o);
+    return (nType == OBJECT_TYPE_PLACEABLE || nType == OBJECT_TYPE_CREATURE || nType == OBJECT_TYPE_DOOR) && o != oCam
+        && GetStringLeft(sTag, 8) != "DIRECTOR" && sTag != "DIR_TMP";
+}
+
 // --objects: each placeable, creature and door within DIRECTOR_OBJECTS m of lAt (but nwn-director's own and the
 // cameraman) as an OBJECT line: director.py finds which are in the still and where (its model's appearance row).
 void Dir_StillObjects(object oCam, int nAngle, location lAt)
@@ -934,16 +943,35 @@ void Dir_StillObjects(object oCam, int nAngle, location lAt)
     float fWithin = IntToFloat(GetLocalInt(GetModule(), "DIRECTOR_OBJECTS"));
     if (fWithin <= 0.0)
         return;
+    // The nearest DIRECTOR_OBJECTS_MAX: the cut-off distance first, as the area's order is not by distance (in a
+    // forest of placeable trees the cap would drop near ones). GetNearestObjectToLocation's nth repeats and skips
+    // objects hundreds deep.
+    object oArea = GetAreaFromLocation(lAt);
+    json jDist = JsonArray();
+    object o = GetFirstObjectInArea(oArea);
+    while (GetIsObjectValid(o))
+    {
+        if (Dir_StillObject(o, oCam))
+        {
+            float fDist = GetDistanceBetweenLocations(GetLocation(o), lAt);
+            if (fDist <= fWithin)
+                jDist = JsonArrayInsert(jDist, JsonFloat(fDist));
+        }
+        o = GetNextObjectInArea(oArea);
+    }
+    if (JsonGetLength(jDist) > DIRECTOR_OBJECTS_MAX)
+    {
+        jDist = JsonArrayTransform(jDist, JSON_ARRAY_SORT_ASCENDING);
+        fWithin = JsonGetFloat(JsonArrayGet(jDist, DIRECTOR_OBJECTS_MAX - 1));
+    }
     int n;
-    object o = GetFirstObjectInArea(GetAreaFromLocation(lAt));
+    o = GetFirstObjectInArea(oArea);
     while (GetIsObjectValid(o) && n < DIRECTOR_OBJECTS_MAX)
     {
         int nType = GetObjectType(o);
-        string sTag = GetTag(o);
-        if ((nType == OBJECT_TYPE_PLACEABLE || nType == OBJECT_TYPE_CREATURE || nType == OBJECT_TYPE_DOOR) && o != oCam
-            && GetStringLeft(sTag, 8) != "DIRECTOR" && sTag != "DIR_TMP"
-            && GetDistanceBetweenLocations(GetLocation(o), lAt) <= fWithin)
+        if (Dir_StillObject(o, oCam) && GetDistanceBetweenLocations(GetLocation(o), lAt) <= fWithin)
         {
+            string sTag = GetTag(o);
             json j = JsonObjectSet(JsonObject(), "type", JsonString(nType == OBJECT_TYPE_PLACEABLE ? "placeable"
                 : nType == OBJECT_TYPE_CREATURE ? "creature" : "door"));
             j = JsonObjectSet(j, "tag", JsonString(sTag));
@@ -965,7 +993,7 @@ void Dir_StillObjects(object oCam, int nAngle, location lAt)
             Dir_Log("OBJECT " + IntToString(nAngle) + " " + JsonDump(j));
             n++;
         }
-        o = GetNextObjectInArea(GetAreaFromLocation(lAt));
+        o = GetNextObjectInArea(oArea);
     }
 }
 

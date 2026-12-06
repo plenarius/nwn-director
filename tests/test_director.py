@@ -1771,12 +1771,22 @@ class Objects(unittest.TestCase):
         self.assertTrue(near['box'][0] <= near['middle'][0] <= near['box'][2])
         self.assertTrue(near['box'][1] <= near['middle'][1] <= near['box'][3])
         self.assertFalse(near['partly'])
+        # Its number at its base (a tree's foot).
+        self.assertEqual(near['label'], near['base'])
+        self.assertEqual(near['base'], [int(c) for c in d.project(self.CAMERA, near['position'], '960x540')[:2]])
         # Half out of the picture: its box is cut at the edge.
-        edge = self.ahead(8, side=8 * math.tan(math.radians(22.5)) * 960 / 540)
+        edge_side = 8 * math.tan(math.radians(22.5)) * 960 / 540
+        edge = self.ahead(8, side=edge_side)
         cut, = d.objects_in_view([self.obj('EDGE', edge, 'cube')], self.CAMERA, '960x540', {'cube': cube},
                                  self.Models())
         self.assertEqual(cut['box'][2], 959)
         self.assertTrue(cut['partly'])
+        # Its base just past the edge: its number at its box's edge, toward it.
+        past, = d.objects_in_view([self.obj('PAST', self.ahead(8, side=1.05 * edge_side), 'cube')], self.CAMERA,
+                                  '960x540', {'cube': cube}, self.Models())
+        self.assertIsNone(past['base'])
+        self.assertEqual(past['label'][0], 959)
+        self.assertEqual(cut['base'][0], 959)   # on the edge's last pixel
 
     def test_facing_turns_the_model(self):
         # A plank 4 m long along the model's x: across the view at facing 90, along it (narrow) at facing 0.

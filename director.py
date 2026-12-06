@@ -2848,7 +2848,8 @@ def ascii_points(text):
 
 def binary_points(data):
     """A compiled model's drawn meshes' vertices (or a mesh's box's corners, if they can't be read), in the model's
-    frame: placed by its node's and parents' position and orientation controllers."""
+    frame: placed by its node's and parents' position and orientation controllers. Offsets: plenarius/nwn-mdl-spec
+    spec/binary.md (MDL-BIN-002 file header, -020 node, -043 mesh) and ksy/nwn_mdl.ksy."""
     base = 12
     u32 = lambda o: struct.unpack_from('<I', data, base + o)[0]
     raw = struct.unpack_from('<I', data, 4)[0]
@@ -2973,8 +2974,8 @@ def project(camera, point, size):
 
 def objects_in_view(objects, camera, size, boxes, models):
     """The objects (OBJECT lines') whose model is in the still, nearest the eye first, each with the box round its
-    model's points' pixels (x0, y0, x1, y1, cut to the still), the pixel of its middle (half its height over its
-    position; None out of the picture), whether it reaches past the still's edge (partly) and whether its box is its
+    model's points' pixels (x0, y0, x1, y1, cut to the still), the pixels of its base (its position) and its middle
+    (half its height over its position; None out of the picture), whether it reaches past the still's edge (partly) and whether its box is its
     model's or a guess (a part-based creature, or a model that couldn't be read)."""
     w, h = (int(n) for n in size.split('x'))
     far = (camera.get('clip') or [0, 1e9])[1]
@@ -2993,6 +2994,7 @@ def objects_in_view(objects, camera, size, boxes, models):
             p = project(camera, [pos[0] + c * x - sn * y, pos[1] + sn * x + c * y, pos[2] + z], size)
             if p:
                 pixels.append(p)
+        base = project(camera, pos, size)
         middle = project(camera, [pos[0], pos[1], pos[2] + scale * (min(p[2] for p in points) +
                                                                      max(p[2] for p in points)) / 2], size)
         if not pixels or min(p[2] for p in pixels) > far:
@@ -3002,10 +3004,14 @@ def objects_in_view(objects, camera, size, boxes, models):
         if x1 < 0 or y1 < 0 or x0 >= w or y0 >= h:
             continue
         cut = [max(0, round(x0)), max(0, round(y0)), min(w - 1, round(x1)), min(h - 1, round(y1))]
-        inside = middle and 0 <= middle[0] < w and 0 <= middle[1] < h
+        inside = lambda p: [int(p[0]), int(p[1])] if p and 0 <= p[0] < w and 0 <= p[1] < h else None
+        # Its number: at its base, else its middle, else toward its base (or middle) off the picture, at its box's edge.
+        toward = inside(base) or inside(middle) or base or middle
+        label = ([min(max(round(toward[0]), cut[0]), cut[2]), min(max(round(toward[1]), cut[1]), cut[3])] if toward
+                 else cut[:2])
         seen.append({**{k: obj.get(k) for k in ('type', 'tag', 'resref', 'name', 'position', 'facing')},
                      'model': model, 'distance': round(math.dist(camera['eye'], pos), 2), 'box': cut,
-                     'middle': [round(middle[0]), round(middle[1])] if inside else None,
+                     'base': inside(base), 'middle': inside(middle), 'label': label,
                      'partly': len(pixels) < len(points) or cut != [round(x0), round(y0), round(x1), round(y1)],
                      'size': 'model' if box else 'guessed'})
     seen.sort(key=lambda o: o['distance'])
@@ -3014,17 +3020,18 @@ def objects_in_view(objects, camera, size, boxes, models):
     return seen
 
 
-def label_still(still, seen, path):
-    """A copy of the still with each object's box, and its number at its middle (else the box's corner); the nearest
-    drawn last, on top."""
+def label_still(still, seen, path, size=STILLS_SIZE):
+    """A copy of the still with each object's box and its number (at its label: objects_in_view); the nearest drawn
+    last, on top."""
     colours = ['yellow', 'cyan', 'magenta', 'lime', 'orange', 'white']
+    w, h = (int(n) for n in size.split('x'))
     filters = []
     for o in reversed(seen):
         x0, y0, x1, y1 = o['box']
         colour = colours[(o['n'] - 1) % len(colours)]
         filters.append(f'drawbox=x={x0}:y={y0}:w={max(1, x1 - x0)}:h={max(1, y1 - y0)}:color={colour}@0.9:t=2')
-        tx, ty = (o['middle'][0] - 6, o['middle'][1] - 10) if o['middle'] else (x0 + 3, y0 + 3)
-        filters.append(f"drawtext=text='{o['n']}':x={max(0, tx)}:y={max(0, ty)}:fontsize=20:fontcolor={colour}"
+        tx, ty = min(max(0, o['label'][0] - 6), w - 30), min(max(0, o['label'][1] - 10), h - 24)
+        filters.append(f"drawtext=text='{o['n']}':x={tx}:y={ty}:fontsize=20:fontcolor={colour}"
                        ':box=1:boxcolor=black@0.6:boxborderw=4')
     subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', still] + (['-vf', ','.join(filters)] if filters else [])
                    + ['-frames:v', '1', path], check=False)
@@ -3040,7 +3047,7 @@ def write_objects(path, record, objects, models, size):
     base = os.path.splitext(path)[0]
     with open(base + '.objects.json', 'w') as f:
         json.dump({'still': os.path.basename(path), 'near': len(objects), 'objects': seen}, f, indent=1)
-    label_still(path, seen, base + '.objects.png')
+    label_still(path, seen, base + '.objects.png', size)
     return len(seen)
 
 
