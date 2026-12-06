@@ -644,7 +644,10 @@ NWN_ROOT=/path/to/game ./director.py film mymodule.mod --local --stills 4 \
 
 - **`--local`** plays the module on the client's own server (`+TestNewModule`) instead of the server in Docker: no
   Docker, no CD key (nothing is checked online) and no `--character` (a pregenerated one is the cameraman, unless you
-  give one). Its server's log is the client's (`logs/nwclientLog1.txt`, copied into the out folder).
+  give one). Its server's log is the client's (`logs/nwclientLog1.txt`, copied into the out folder). A client that
+  hasn't joined its own server within 2 minutes is started again once, as one that the server in Docker refuses is:
+  on a busy machine, one of two clients started together once stalled before its server was up. The stalled client's
+  log is kept as `logs/nwclientLog1-first-try.txt`, and the run's log says what it last wrote.
 - **One game client at a time**, unless `NWN_DIRECTOR_SLOTS` says more. A run holds a slot's lock while its client
   runs: slot 1's is `/tmp/nwn-director-client.lock` (shared by every user, and by copies of nwn-director from before
   slots), slot n's `/tmp/nwn-director-client.<n>.lock`. It takes the first free slot, and waits for one to come free,
