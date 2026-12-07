@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **`--fov DEGREES`: a zoom.** Sets the camera's view angle (the game's is 45) for every shot, written into the
+  Linux client's camera and held there; the camera log's `client.fov` says what each still was drawn with
+  ([README: Zoom](README.md#zoom)).
 - **`--objects [METRES]`: which placed object is which in a still.** Beside each still, the placeables, creatures
   and doors in it, with tag, resref, position and their box in the picture (`<name>-NN.objects.json`), and the still
   with them numbered (`<name>-NN.objects.png`) ([README: Objects in a still](README.md#objects-in-a-still)).
