@@ -472,7 +472,9 @@ How it flies, and why (measured off screen on a GTX 1050 with 4 cores, by the im
   running legs a pace worked out for one mode was applied to a move in the other.
 - **Each leg's pace is worked out when the leg is due**, from where the carrier really is to where it should be at
   the leg's end, so a carrier that lost time (a detour round a placeable, a slope) catches up. Paced in advance
-  instead, a 91 s flight's carrier ended 28 s behind, 19 m short of its last key; paced as it goes, it ended on it.
+  instead, a 91 s flight's carrier ended 28 s behind, 19 m short of its last key; paced as it goes, it ended on it. A
+  carrier already past the leg's end is early and gets the slowest pace: paced by its distance back to that end, a 56 s flight
+  at about 1 m/s ran on faster and faster and reached its last key at 15 s.
 - **The camera turns, tilts and zooms by itself between keys**: one `SetCameraFacing` per key, at the transition speed
   that gets it to the next key's direction, distance and pitch on time. A transition turns at a steady
   0.23 × n<sup>1.5</sup> degrees a second (n 2: 0.65, n 5: 2.6, n 20: about 16), tilts at about 0.2 × n degrees a second

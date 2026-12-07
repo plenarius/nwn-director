@@ -632,10 +632,16 @@ void Dir_Pace(object o, int nPercent)
 
 // The pace that takes oCarrier, running, from where it is to vTo in fSecs, as a movement speed effect. Every leg runs,
 // so the pace always applies to the move in progress, even on a leg the carrier is late for (at 11 m/s, -99 to +99%
-// covers 0.11 to 21.9 m/s).
-void Dir_PaceFor(object oCarrier, vector vTo, float fSecs, float fRun)
+// covers 0.11 to 21.9 m/s). A carrier already past vTo (the leg from vFrom) is early: the slowest pace. Paced by its
+// distance back to vTo, it ran on faster the further ahead it got, and a slow 56 s flight ended in 15.
+void Dir_PaceFor(object oCarrier, vector vFrom, vector vTo, float fSecs, float fRun)
 {
     vector vAt = GetPosition(oCarrier);
+    if ((vTo.x - vAt.x) * (vTo.x - vFrom.x) + (vTo.y - vAt.y) * (vTo.y - vFrom.y) < 0.0)
+    {
+        Dir_Pace(oCarrier, -99);
+        return;
+    }
     float fV = sqrt((vTo.x - vAt.x) * (vTo.x - vAt.x) + (vTo.y - vAt.y) * (vTo.y - vAt.y)) / fSecs;
     float fPct = (fV / fRun - 1.0) * 100.0;
     int nPct = FloatToInt(fPct >= 0.0 ? fPct + 0.5 : fPct - 0.5);
@@ -703,6 +709,7 @@ void Dir_FlightGo(object oCam, object oCarrier, object oArea, json jShot)
     json jLegs = JsonObjectGet(jShot, "legs");
     float fRun = Dir_JsonFloat(jShot, "run", 11.0);
     float fLegAt = 0.0;
+    vector vFrom = GetPosition(oCarrier);
     int i;
     for (i = 0; i < JsonGetLength(jLegs); i++)
     {
@@ -720,7 +727,8 @@ void Dir_FlightGo(object oCam, object oCarrier, object oArea, json jShot)
         AssignCommand(oCarrier, ActionForceMoveToLocation(lTo, TRUE, fSecs * 3.0 + 5.0));
         // The pace is worked out when the leg is due, from where the carrier really is: a carrier that lost time
         // (a detour, a slope) makes it up instead of falling further behind leg after leg.
-        DelayCommand(fLegAt, Dir_PaceFor(oCarrier, GetPositionFromLocation(lTo), fSecs, fRun));
+        DelayCommand(fLegAt, Dir_PaceFor(oCarrier, vFrom, GetPositionFromLocation(lTo), fSecs, fRun));
+        vFrom = GetPositionFromLocation(lTo);
         fLegAt += fSecs;
     }
     json jCams = JsonObjectGet(jShot, "cams");
