@@ -157,7 +157,7 @@ Options (`./director.py film --help` for all of them):
 | `--desktop` | film on your desktop even when VirtualGL is there |
 | `--vglrun PATH` | VirtualGL's `vglrun`, if it isn't found by itself ([Filming off screen](#filming-off-screen)) |
 | `--run` | the walker runs instead of walking |
-| `--out DIR` | where the videos go |
+| `--out DIR` | where the videos go: a new or empty folder (one holding files, an earlier run's, is refused, so nothing is written over or mixed in) |
 | `--game DIR` | your NWN:EE install, if it isn't found by itself |
 | `--user-dir DIR` | your NWN user folder, if it isn't `~/.local/share/Neverwinter Nights` |
 | `--hak-dir DIR`, `--tlk-dir DIR` | the module's haks and TLK, if they aren't in your user folder |

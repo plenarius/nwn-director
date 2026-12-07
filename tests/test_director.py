@@ -1175,6 +1175,19 @@ class SharedMachine(unittest.TestCase):
             got = [d.fresh_out(), d.fresh_out(), d.fresh_out('gui-')]
         self.assertEqual([os.path.relpath(p, self.dir) for p in got], ['out/T', 'out/T-2', 'out/gui-T'])
 
+    def test_an_out_folder_with_files_is_refused(self):
+        new = os.path.join(self.dir, 'new')
+        self.assertEqual(d.given_out(new), new)          # made
+        self.assertEqual(d.given_out(new), new)          # empty: fine
+        with open(os.path.join(new, 'spot-00.png'), 'w') as f:
+            f.write('an earlier run')
+        with self.assertRaises(SystemExit):
+            d.given_out(new)
+        with open(os.path.join(new, 'spot-00.png')) as f:
+            self.assertEqual(f.read(), 'an earlier run')   # untouched
+        with self.assertRaises(SystemExit):
+            d.given_out(os.path.join(new, 'spot-00.png'))
+
     def test_other_runs_clients_are_not_waited_for(self):
         marked = subprocess.Popen(['sleep', '30'], env=dict(os.environ, **{d.CLIENT_MARK: '2'}))
         plain = subprocess.Popen(['sleep', '30'], env={k: v for k, v in os.environ.items() if k != d.CLIENT_MARK})
