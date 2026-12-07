@@ -964,6 +964,127 @@ def actor_shot(area, git, spec, where_, template):
     return shot
 
 
+# ---------------------------------------------------------------- ground
+
+# A tile is 10 m square; its walkmesh (.wok, ASCII in the game and in haks alike) is in the tile's own frame, centred,
+# turned a quarter counterclockwise per Tile_Orientation and raised Tile_Height times the tileset's Transition.
+TILE = 10.0
+
+
+def parse_wok(text):
+    """A walkmesh's triangles, each three (x, y, z) in the tile's frame (every node's verts and faces, positions
+    added)."""
+    tris, lines, i = [], text.splitlines(), 0
+    offset, verts = (0.0, 0.0, 0.0), []
+    while i < len(lines):
+        words = lines[i].split()
+        i += 1
+        if not words:
+            continue
+        key = words[0].lower()
+        if key == 'node':
+            offset, verts = (0.0, 0.0, 0.0), []
+        elif key == 'position' and len(words) >= 4:
+            offset = tuple(float(w) for w in words[1:4])
+        elif key == 'verts' and len(words) >= 2:
+            verts = []
+            for line in lines[i:i + int(words[1])]:
+                x, y, z = (float(w) for w in line.split()[:3])
+                verts.append((x + offset[0], y + offset[1], z + offset[2]))
+            i += int(words[1])
+        elif key == 'faces' and len(words) >= 2:
+            for line in lines[i:i + int(words[1])]:
+                a, b, c = (int(w) for w in line.split()[:3])
+                tris.append((verts[a], verts[b], verts[c]))
+            i += int(words[1])
+    return tris
+
+
+def parse_set(text):
+    """A tileset's (.set) Transition height and its tiles' models: (transition, {tile id: model})."""
+    section, transition, models = '', 5.0, {}
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith('['):
+            section = line.strip('[]').upper()
+        elif '=' in line:
+            key, _, value = line.partition('=')
+            key = key.strip().lower()
+            if section == 'GENERAL' and key == 'transition':
+                transition = float(value)
+            elif section.startswith('TILE') and section[4:].isdigit() and key == 'model':
+                models[int(section[4:])] = value.strip().lower()
+    return transition, models
+
+
+class Ground:
+    """An area's ground height at a point, from its tiles' walkmeshes: tiles is [(model, orientation, height level)]
+    row by row from the south-west corner, woks {model: parse_wok's triangles}. Every walkmesh face counts, walkable
+    or not (water, cliffs), as the camera clears them all."""
+
+    def __init__(self, width, tiles, transition, woks):
+        self.width, self.tiles, self.transition, self.woks = width, tiles, transition, woks
+
+    def height(self, x, y):
+        i, j = math.floor(x / TILE), math.floor(y / TILE)
+        n = j * self.width + i
+        if not (0 <= i < self.width and 0 <= n < len(self.tiles)):
+            return None
+        model, turn, level = self.tiles[n]
+        # Into the tile's own frame: centred, turned back.
+        u, v = x - (i + 0.5) * TILE, y - (j + 0.5) * TILE
+        for _ in range(turn % 4):
+            u, v = v, -u
+        best = None
+        for (ax, ay, az), (bx, by, bz), (cx, cy, cz) in self.woks.get(model, ()):
+            den = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+            if abs(den) < 1e-12:
+                continue
+            l1 = ((by - cy) * (u - cx) + (cx - bx) * (v - cy)) / den
+            l2 = ((cy - ay) * (u - cx) + (ax - cx) * (v - cy)) / den
+            l3 = 1 - l1 - l2
+            if min(l1, l2, l3) >= -1e-6:
+                z = l1 * az + l2 * bz + l3 * cz
+                best = z if best is None else max(best, z)
+        return None if best is None else best + level * self.transition
+
+
+def area_ground(game, erfs, dirs, are, work):
+    """The area's Ground from its tileset and walkmeshes (the game's, the module's haks', the module's), or a string
+    saying why there is none."""
+    tileset = are.get('Tileset', {}).get('value', '')
+    width = are.get('Width', {}).get('value', 0)
+    tiles = are.get('Tile_List', {}).get('value', [])
+    folder = os.path.join(work, 'ground')
+    os.makedirs(folder, exist_ok=True)
+
+    def extract(names):
+        subprocess.run(['nwn_resman_extract', '--quiet', '--root', game] +
+                       (['--erfs', ','.join(erfs)] if erfs else []) + (['--dirs', ','.join(dirs)] if dirs else []) +
+                       ['-d', folder] + names, capture_output=True)
+
+    def read(name):
+        try:
+            with open(os.path.join(folder, name), encoding='latin-1') as f:
+                return f.read()
+        except OSError:
+            return None
+
+    extract([tileset + '.set'])
+    text = read(tileset + '.set')
+    if text is None:
+        return f'its tileset {tileset} was not found'
+    transition, models = parse_set(text)
+    placed = [(models.get(t['Tile_ID']['value'], ''), t['Tile_Orientation']['value'], t['Tile_Height']['value'])
+              for t in tiles]
+    wanted = sorted({m for m, _, _ in placed if m})
+    extract([m + '.wok' for m in wanted])
+    woks = {m: parse_wok(read(m + '.wok') or '') for m in wanted}
+    if not any(woks.values()):
+        return 'no walkmesh of its tiles was found'
+    return Ground(width, placed, transition, woks)
+
+
 # ---------------------------------------------------------------- flights
 
 # The flight's carrier runs at creaturespeed.2da row 8 (DM_Fast: 11 m/s running), slowed or sped up by up to 99% with
@@ -989,6 +1110,13 @@ FLIGHT_KEY_KEYS = {'t', 'at', 'height', 'distance', 'pitch', 'heading', 'lookAt'
 FLIGHT_KEYS = {'area', 'name', 'keys', 'pivot', 'ease', 'step', 'nightfall', 'looks', 'ramp'}
 # How many rising speeds a camera move starts with (plan_flight).
 RAMP_STEPS = 3
+# A flight's eye keeps at least this many metres over the ground under it (--clearance); where its path would dip
+# lower it is lifted (the pivot raised, so the picture rises without tilting), the lift rising and settling over
+# LIFT_EASE seconds, set every LIFT_STEP as a crane is. The ground is sampled every LIFT_SAMPLE seconds of the flight.
+FLIGHT_CLEARANCE = 1.0
+LIFT_EASE = 2.0
+LIFT_STEP = 1 / 60
+LIFT_SAMPLE = 0.025
 
 
 def _point(v):
@@ -1175,6 +1303,69 @@ def camera_speed(turn, seconds, tilt=0.0, move=0.0):
     return max(1, min(100, round(n)))
 
 
+def flight_eye(at, base, heading, dist, pitch):
+    """The eye of a camera following a point `base` metres high over `at` (x, y): behind it, away from where it
+    looks, and above it."""
+    out = dist * math.sin(math.radians(pitch))
+    return (at[0] - out * math.cos(math.radians(heading)), at[1] - out * math.sin(math.radians(heading)),
+            base + dist * math.cos(math.radians(pitch)))
+
+
+def simulate_cams(cams, cranes, times):
+    """(heading, distance, pitch) the camera has at each of times (rising) as the engine moves it: each move from
+    where the camera is towards its target at its transition's speed (camera_speed's rates), holding once there; a
+    crane's frames set it outright."""
+    state = [cams[0]['dir'], cams[0]['dist'], cams[0]['pitch']]
+    target, speed, nxt, out, last = list(state), 0, 1, [], times[0] if times else 0.0
+    for t in times:
+        crane = next((c for c in cranes if c['t0'] <= t <= c['t1']), None)
+        if crane:
+            u = (t - crane['t0']) / max(crane['t1'] - crane['t0'], 1e-9)
+            e = u * u * (3 - 2 * u)
+            state = [(crane['dir0'] + crane['turn'] * e) % 360, crane['dist0'] + (crane['dist1'] - crane['dist0']) * e,
+                     crane['pitch0'] + (crane['pitch1'] - crane['pitch0']) * e]
+            target, speed = list(state), 0
+        else:
+            dt = t - last
+            while nxt < len(cams) and cams[nxt]['t'] <= t + 1e-9:
+                target, speed = [cams[nxt]['dir'], cams[nxt]['dist'], cams[nxt]['pitch']], cams[nxt]['speed']
+                nxt += 1
+            if speed:
+                turn = _turns(state[0], target[0])
+                step = TURN_RATE * speed ** 1.5 * dt
+                state[0] = (state[0] + max(-step, min(step, turn))) % 360
+                for k, rate in ((1, DIST_RATE * (speed / 20) ** 0.63), (2, PITCH_RATE * speed)):
+                    d = target[k] - state[k]
+                    state[k] += max(-rate * dt, min(rate * dt, d))
+        last = t
+        out.append(tuple(state))
+    return out
+
+
+def lift_profile(need, per_second, ease=LIFT_EASE):
+    """A smooth lift at least `need` everywhere (samples, per_second of them a second): each need held for `ease`
+    seconds either side, then smoothed over the same span with a raised cosine, so a lift rises and settles over
+    `ease` seconds and two crests close together make one lift, not a bob between them."""
+    n, w = len(need), max(1, int(round(ease * per_second)))
+    held = [max(need[max(0, i - w):i + w + 1]) for i in range(n)]
+    kernel = [0.5 + 0.5 * math.cos(math.pi * k / (w + 1)) for k in range(-w, w + 1)]
+    total = sum(kernel)
+    return [max(0.0, sum(kernel[k + w] * held[min(n - 1, max(0, i + k))] for k in range(-w, w + 1)) / total)
+            for i in range(n)]
+
+
+def _sampled(times, values, t):
+    """values (at rising, evenly spaced times) at t, straight between samples."""
+    if not times or t <= times[0]:
+        return values[0] if values else 0.0
+    if t >= times[-1]:
+        return values[-1]
+    gap = times[1] - times[0]
+    i = min(len(times) - 2, int((t - times[0]) / gap))
+    u = (t - times[i]) / gap
+    return values[i] + (values[i + 1] - values[i]) * u
+
+
 def flight_clock(nightfall, hours):
     """The hour the cameraman enters a flight's area at (dusk), and the clock to set as it rolls so that night falls
     `nightfall` seconds in: the client turns an area to night only as the clock runs into it (as for a dawn look)."""
@@ -1187,10 +1378,12 @@ def flight_clock(nightfall, hours):
     return hours['dusk'], {'hour': (night - 1) % 24, 'minute': minute, 'second': second}
 
 
-def plan_flight(spec, git=None, stills=0):
+def plan_flight(spec, git=None, stills=0, ground=None, clearance=FLIGHT_CLEARANCE):
     """A flight as dir_load films it (a shot of kind flight): the carrier's legs, a step of seconds each, at the
     speeds its eased path asks for, and the camera's moves, one per key, each timed to arrive at the next key. With
-    stills, also its "poses": that many stills' carrier and camera, evenly in time from the first key to the last."""
+    stills, also its "poses": that many stills' carrier and camera, evenly in time from the first key to the last.
+    With ground (a Ground), the eye is kept `clearance` metres over it the whole way: "lifts" (the pivot, frame by
+    frame, where it is raised), "lifted" (each lift, for the logs)."""
     keys = spec['keys']
     total = float(keys[-1]['t'])
     ease = float(spec.get('ease', 3.0))
@@ -1280,26 +1473,91 @@ def plan_flight(spec, git=None, stills=0):
     if sum(c['t1'] - c['t0'] for c in cranes) > CRANE_MAX:
         die(f'flight {name}: more than {CRANE_MAX} s of crane (keys whose pivots differ from the key before): '
             'give fewer keys their own pivot')
-    if stills:
-        keycams = [camera(k) for k in keys]
+    keycams = [camera(k) for k in keys]
 
+    def carrier_at(t):
+        return _along(pts, arc, along[min(len(along) - 1, int(round(t / gap)))])
+
+    def eased_cam(t):
+        # The camera between the keys' cameras either side, eased (smoothstep) as a crane's is.
+        i = max(j for j in range(len(keys) - 1) if keys[j]['t'] <= t + 1e-9) if t < total else len(keys) - 2
+        u = min(1.0, max(0.0, (t - keys[i]['t']) / (keys[i + 1]['t'] - keys[i]['t'])))
+        e = u * u * (3 - 2 * u)
+        (h0, d0, p0), (h1, d1, p1) = keycams[i], keycams[i + 1]
+        return (h0 + _turns(h0, h1) * e) % 360, d0 + (d1 - d0) * e, p0 + (p1 - p0) * e
+
+    # Clearance: the eye along the flight, both as the engine's transitions move it (the video) and as the keys'
+    # cameras eased (the stills), checked against the ground under it; the lift is the most either needs.
+    ts, lift, lifts, lifted = [0.0], [0.0], [], []
+    if ground:
+        n = int(total / LIFT_SAMPLE)
+        ts = [i * LIFT_SAMPLE for i in range(n + 1)] + ([total] if total - n * LIFT_SAMPLE > 1e-6 else [])
+        ts = [i * total / (len(ts) - 1) for i in range(len(ts))]
+        need, low = [], []
+        for t, sim in zip(ts, simulate_cams(cams, cranes, ts)):
+            p = carrier_at(t)
+            gz = ground.height(*p)
+            worst, where = 0.0, None
+            if gz is not None:
+                for cam in (sim, eased_cam(t)):
+                    eye = flight_eye(p, gz + pivot_at(t), *cam)
+                    ez = ground.height(eye[0], eye[1])
+                    if ez is not None and ez + clearance - eye[2] > worst:
+                        worst, where = ez + clearance - eye[2], eye
+            need.append(worst)
+            low.append(where)
+        lift = lift_profile(need, (len(ts) - 1) / total if total else 1.0)
+        i = 0
+        while i < len(ts):
+            if lift[i] < 0.005:
+                i += 1
+                continue
+            j = i
+            while j + 1 < len(ts) and lift[j + 1] >= 0.005:
+                j += 1
+            k = max(range(i, j + 1), key=lambda m: need[m])
+            lifted.append({'from': round(ts[i], 2), 'to': round(ts[j], 2), 'most': round(max(lift[i:j + 1]), 2),
+                           'at': round(ts[k], 2), 'short': round(need[k], 2),
+                           'eye': [round(c, 2) for c in low[k]] if low[k] else None})
+            # Frame by frame over the lift; a crane's frames carry it themselves (its own "lift").
+            frames = [ts[i] + f * LIFT_STEP for f in range(int((ts[j] - ts[i]) / LIFT_STEP) + 1)]
+            run = []
+            for t in frames + [None]:
+                if t is not None and not any(c['t0'] <= t <= c['t1'] for c in cranes):
+                    run.append(t)
+                elif run:
+                    lifts.append({'t0': round(run[0], 4), 'step': round(LIFT_STEP, 5),
+                                  'h': [round(pivot_at(u) + _sampled(ts, lift, u), 3) for u in run]})
+                    run = []
+            i = j + 1
+        for c in cranes:
+            frames = int(round((c['t1'] - c['t0']) / c['step']))
+            extra = [round(_sampled(ts, lift, c['t0'] + (c['t1'] - c['t0']) * f / max(frames, 1)), 3)
+                     for f in range(1, frames + 1)]
+            if any(extra):
+                c['lift'] = extra
+    if sum(c['t1'] - c['t0'] for c in cranes) + sum(len(x['h']) * x['step'] for x in lifts) > CRANE_MAX:
+        die(f'flight {name}: more than {CRANE_MAX} s of crane and lift together (keys whose pivots differ, and '
+            'stretches lifted over the ground): give fewer keys their own pivot, or keep the camera higher')
+    if stills:
         def pose(t):
-            # The carrier where the eased path has it at t; the camera between the keys' cameras either side, eased
-            # (smoothstep) as a crane's is: the transitions the video uses arrive at about the same place.
-            p = _along(pts, arc, along[min(len(along) - 1, int(round(t / gap)))])
-            i = max(j for j in range(len(keys) - 1) if keys[j]['t'] <= t + 1e-9) if t < total else len(keys) - 2
-            u = min(1.0, max(0.0, (t - keys[i]['t']) / (keys[i + 1]['t'] - keys[i]['t'])))
-            e = u * u * (3 - 2 * u)
-            (h0, d0, p0), (h1, d1, p1) = keycams[i], keycams[i + 1]
-            return {'t': round(t, 2), 'at': [round(c, 2) for c in p], 'dir': round((h0 + _turns(h0, h1) * e) % 360, 1),
-                    'dist': round(d0 + (d1 - d0) * e, 2), 'pitch': round(p0 + (p1 - p0) * e, 2),
-                    'pivot': round(pivot_at(t), 3)}
+            # The carrier where the eased path has it at t; the camera as eased_cam: the transitions the video uses
+            # arrive at about the same place.
+            p = carrier_at(t)
+            heading, dist, pitch = eased_cam(t)
+            return {'t': round(t, 2), 'at': [round(c, 2) for c in p], 'dir': round(heading, 1),
+                    'dist': round(dist, 2), 'pitch': round(pitch, 2),
+                    'pivot': round(pivot_at(t) + _sampled(ts, lift, t), 3), 'lift': round(_sampled(ts, lift, t), 3)}
 
         poses = [pose(total * n / (stills - 1) if stills > 1 else 0.0) for n in range(stills)]
     shot = {'name': name, 'area': spec['area'], 'kind': 'flight', 'at': [round(c, 2) for c in start],
-            'seconds': total, 'pivot': round(pivot_at(0.0), 2), 'run': FLIGHT_RUN, 'legs': legs, 'cams': cams,
-            'cranes': cranes,
+            'seconds': total, 'pivot': round(pivot_at(0.0) + lift[0], 2), 'run': FLIGHT_RUN, 'legs': legs,
+            'cams': cams, 'cranes': cranes,
             'encounters': encounters(git, start) if git else []}
+    if lifts:
+        shot['lifts'] = lifts
+    if ground:
+        shot['lifted'] = lifted
     if stills:
         shot['poses'] = poses
     if 'nightfall' in spec:
@@ -1626,6 +1884,7 @@ def prepare(args, game, work):
     consts = game_constants(game, work) if any(looks) or any(any(v) for v in own.values()) else {}
     copies = {}   # (area, look) -> the copy's resref
     actors = 0
+    grounds = {}  # area -> its Ground (or why there is none), for flights
     for spec in args.shot_specs:
         kind, area, where_, event = spec
         if kind == 'actor' and area is None:
@@ -1645,7 +1904,21 @@ def prepare(args, game, work):
             write_gff(actor_creature(actor_base(game, work, where_), where_), os.path.join(unpacked, template + '.utc'))
             shot = actor_shot(area, git, where_, where_['area'].partition('@')[2], template)
         elif kind == 'flight':
-            shot = plan_flight({**where_, 'area': area}, git, getattr(args, 'stills', 0))
+            clearance = getattr(args, 'clearance', FLIGHT_CLEARANCE)
+            if area not in grounds:
+                haks = [os.path.join(args.hak_dir, h['Mod_Hak']['value'] + '.hak')
+                        for h in ifo.get('Mod_HakList', {}).get('value', [])]
+                grounds[area] = area_ground(game, [h for h in reversed(haks) if os.path.exists(h)], [unpacked],
+                                            gff(areas[area] + '.are'), work)
+                if isinstance(grounds[area], str):
+                    log(f'{area}: the ground could not be read ({grounds[area]}): flights there are not kept '
+                        'clear of it')
+            ground = grounds[area] if not isinstance(grounds[area], str) else None
+            shot = plan_flight({**where_, 'area': area}, git, getattr(args, 'stills', 0), ground, clearance)
+            for lf in shot.get('lifted', []):
+                log(f"flight {shot['name']}: the camera lifted up to {lf['most']:.2f} m from {lf['from']:.1f} to "
+                    f"{lf['to']:.1f} s ({lf['short']:.2f} m too low at {lf['at']:.1f} s" +
+                    (f", the eye at {lf['eye'][0]:.1f},{lf['eye'][1]:.1f})" if lf['eye'] else ')'))
             if 'nightfall' in shot:
                 shot['hour'], shot['runInto'] = flight_clock(shot.pop('nightfall'), look_hours(ifo))
         else:
@@ -1686,6 +1959,8 @@ def prepare(args, game, work):
             gff_set(are, 'FogClipDist', 'float', NO_FOG_CLIP)
             write_gff(are, areas[resref] + '.are')
         set_var(ifo, 'DIRECTOR_NO_FOG', 1, 1)
+    # The camera log's lifts (README: Ground clearance): each flight's, by its final name.
+    args.lifts = {s['name']: s['lifted'] for s in shots if 'lifted' in s}
     haks = [h['Mod_Hak']['value'] for h in ifo.get('Mod_HakList', {}).get('value', [])]
     args.module_haks = haks
     missing = [h for h in haks if not os.path.exists(os.path.join(args.hak_dir, h + '.hak'))]
@@ -3130,7 +3405,7 @@ def write_objects(path, record, objects, models, size):
     return len(seen)
 
 
-def take_stills(slog, out, db, client=None, binary=None, models=None):
+def take_stills(slog, out, db, client=None, binary=None, models=None, lifts=None):
     """Save every still the server asks for (STILL n) as out/<shot>-NN.png, counting each in db so the server turns
     to the next angle, with the client's camera beside it (<shot>-NN.camera.json; binary: the Linux client's, to read
     it by), and a contact sheet per shot (<shot>-sheet.png). models (--objects, an ObjectModels): the objects in each
@@ -3161,6 +3436,8 @@ def take_stills(slog, out, db, client=None, binary=None, models=None):
             after = client_camera(memory)
             stills.append(path)
             record = camera_record(os.path.basename(path), name, int(angle), parse_json(server), after, before)
+            if lifts and name in lifts:
+                record['lifted'] = lifts[name]
             with open(os.path.splitext(path)[0] + '.camera.json', 'w') as f:
                 json.dump(record, f, indent=1)
             with sqlite3.connect(db, timeout=30) as conn:
@@ -3274,6 +3551,9 @@ def cmd_film(args):
     clients, logs, slog, xvfb, sink_module, cdir, holder = [], [], None, None, None, None, None
     try:
         home = prepare(args, game, work)
+        for shot, lifted in getattr(args, 'lifts', {}).items():
+            with open(os.path.join(out, shot + '.lifts.json'), 'w') as f:
+                json.dump({'shot': shot, 'clearance': args.clearance, 'lifted': lifted}, f, indent=1)
         if not args.local:
             log('starting the server')
             start_server(args, home)
@@ -3338,7 +3618,8 @@ def cmd_film(args):
         if args.stills:
             models = ObjectModels(game, [os.path.join(args.hak_dir, h + '.hak') for h in reversed(args.module_haks)],
                                   [os.path.join(work, 'module')], work) if args.objects else None
-            take_stills(slog, out, db, clients[-1], None if args.windows else client_binary(game), models)
+            take_stills(slog, out, db, clients[-1], None if args.windows else client_binary(game), models,
+                        getattr(args, 'lifts', None))
         else:
             # The longest shot: --seconds, or a flight's own length.
             longest = max([args.seconds] + [spec['keys'][-1]['t'] for kind, _, spec, _ in args.shot_specs
@@ -3497,6 +3778,9 @@ def main():
     f.add_argument('--fov', type=float, metavar='DEGREES',
                    help="the camera's view angle, top to bottom, held for every shot: less zooms in (the game's is "
                         '45; README: Zoom)')
+    f.add_argument('--clearance', type=float, default=FLIGHT_CLEARANCE, metavar='METRES',
+                   help=f"how high over the ground a flight's camera keeps, all the way (default {FLIGHT_CLEARANCE:g}; "
+                        'README: Ground clearance)')
     f.add_argument('--no-fog', action='store_true',
                    help="film with the areas' fog off and drawn out to 1000 m (default: the area's fog and far clip, "
                         'or the look\'s)')
@@ -3579,6 +3863,8 @@ def main():
                 die("--objects takes the Linux client only: it places objects by the client's camera, read from it")
             if not 0 < args.objects <= 1000:
                 die('--objects: METRES is more than 0 and at most 1000')
+        if not 0 <= args.clearance <= 20:
+            die('--clearance is metres from 0 to 20')
         if args.fov is not None:
             if not FOV_RANGE[0] <= args.fov <= FOV_RANGE[1]:
                 die(f'--fov is degrees from {FOV_RANGE[0]:g} to {FOV_RANGE[1]:g}')

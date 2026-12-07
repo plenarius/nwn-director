@@ -660,6 +660,9 @@ void Dir_Crane(object oCam, json jC)
     float fDist0 = Dir_JsonFloat(jC, "dist0", 10.0), fDistD = Dir_JsonFloat(jC, "dist1", 10.0) - fDist0;
     float fPitch0 = Dir_JsonFloat(jC, "pitch0", 70.0), fPitchD = Dir_JsonFloat(jC, "pitch1", 70.0) - fPitch0;
     float fH0 = Dir_JsonFloat(jC, "h0", 0.0), fHD = Dir_JsonFloat(jC, "h1", 0.0) - fH0;
+    // A lift over the ground (director.py's clearance), frame by frame, added to the pivot.
+    json jLift = JsonObjectGet(jC, "lift");
+    int bLift = JsonGetType(jLift) == JSON_TYPE_ARRAY;
     int nFrames = FloatToInt((fT1 - fT0) / fStep + 0.5);
     float fN = IntToFloat(nFrames > 0 ? nFrames : 1);
     int i;
@@ -671,8 +674,19 @@ void Dir_Crane(object oCam, json jC)
         if (fDir < 0.0) fDir += 360.0;
         else if (fDir >= 360.0) fDir -= 360.0;
         DelayCommand(fT0 + (fT1 - fT0) * fU, Dir_CamFrame(oCam, fDir, fDist0 + fDistD * fE, fPitch0 + fPitchD * fE,
-            fH0 + fHD * fE));
+            fH0 + fHD * fE + (bLift ? JsonGetFloat(JsonArrayGet(jLift, i - 1)) : 0.0)));
     }
+}
+
+// A lift (jL, from director.py): the pivot raised frame by frame where the eye would come too near the ground,
+// scheduled from the roll as a crane's frames are. The camera's own moves (engine transitions) go on underneath.
+void Dir_Lift(object oCam, json jL)
+{
+    float fT0 = Dir_JsonFloat(jL, "t0", 0.0), fStep = Dir_JsonFloat(jL, "step", 0.1);
+    json jH = JsonObjectGet(jL, "h");
+    int i;
+    for (i = 0; i < JsonGetLength(jH); i++)
+        DelayCommand(fT0 + fStep * IntToFloat(i), SetCameraHeight(oCam, JsonGetFloat(JsonArrayGet(jH, i))));
 }
 
 // A flight's camera move: one SetCameraFacing per key, at the transition speed director.py worked out, so the engine
@@ -719,6 +733,10 @@ void Dir_FlightGo(object oCam, object oCarrier, object oArea, json jShot)
     json jCranes = JsonObjectGet(jShot, "cranes");
     for (i = 0; i < JsonGetLength(jCranes); i++)
         Dir_Crane(oCam, JsonArrayGet(jCranes, i));
+    // Lifts over the ground, set frame by frame.
+    json jLifts = JsonObjectGet(jShot, "lifts");
+    for (i = 0; i < JsonGetLength(jLifts); i++)
+        Dir_Lift(oCam, JsonArrayGet(jLifts, i));
 }
 
 // End a shot: free the camera and go on to the next one.
@@ -810,7 +828,7 @@ void Dir_StillObjects(object oCam, int nAngle, location lAt);
 // Still nAngle's camera: a flight's pose (its pivot too), else a spot's angle. Returns what was asked, for the log.
 json Dir_StillCam(object oCam, json jShot, int nAngle)
 {
-    float fDir, fDist, fPitch;
+    float fDir, fDist, fPitch, fLift = -1.0;
     json jPose = JsonArrayGet(JsonObjectGet(jShot, "poses"), nAngle);
     if (JsonGetType(jPose) == JSON_TYPE_OBJECT)
     {
@@ -818,6 +836,7 @@ json Dir_StillCam(object oCam, json jShot, int nAngle)
         fDist = Dir_JsonFloat(jPose, "dist", 10.0);
         fPitch = Dir_JsonFloat(jPose, "pitch", 70.0);
         SetCameraHeight(oCam, Dir_JsonFloat(jPose, "pivot", 0.0));
+        fLift = Dir_JsonFloat(jPose, "lift", -1.0);
     }
     else
     {
@@ -828,6 +847,9 @@ json Dir_StillCam(object oCam, json jShot, int nAngle)
     Dir_Cam(oCam, fDir, fDist, fPitch, CAMERA_TRANSITION_TYPE_SNAP);
     json jAsked = JsonObjectSet(JsonObject(), "direction", JsonFloat(fDir));
     jAsked = JsonObjectSet(jAsked, "distance", JsonFloat(fDist));
+    // How far the pivot was raised to keep the eye over the ground (director.py's clearance).
+    if (fLift >= 0.0)
+        jAsked = JsonObjectSet(jAsked, "lift", JsonFloat(fLift));
     return JsonObjectSet(jAsked, "pitch", JsonFloat(fPitch));
 }
 

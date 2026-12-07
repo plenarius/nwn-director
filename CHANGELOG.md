@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **A flight's camera keeps clear of the ground between its keys** (`--clearance`, 1 m by default): a low pass went
+  through dune crests between keys. The ground is read from the area's walkmeshes, and where the eye would dip too
+  low the camera is lifted smoothly; each lift is logged ([README: Ground clearance](README.md#ground-clearance)).
 - **`--fov DEGREES`: a zoom.** Sets the camera's view angle (the game's is 45) for every shot, written into the
   Linux client's camera and held there; the camera log's `client.fov` says what each still was drawn with
   ([README: Zoom](README.md#zoom)).
