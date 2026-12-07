@@ -34,6 +34,7 @@ import math
 import os
 import queue
 import re
+import shlex
 import shutil
 import signal
 import sqlite3
@@ -1674,6 +1675,7 @@ def prepare(args, game, work):
             write_gff(are, areas[resref] + '.are')
         set_var(ifo, 'DIRECTOR_NO_FOG', 1, 1)
     haks = [h['Mod_Hak']['value'] for h in ifo.get('Mod_HakList', {}).get('value', [])]
+    args.module_haks = haks
     missing = [h for h in haks if not os.path.exists(os.path.join(args.hak_dir, h + '.hak'))]
     if missing:
         die(f'haks the module needs are not in {args.hak_dir}: {", ".join(missing)} (--hak-dir)')
@@ -1684,6 +1686,7 @@ def prepare(args, game, work):
     set_var(ifo, 'DIRECTOR_SECONDS', 2, float(args.seconds))
     set_var(ifo, 'DIRECTOR_RUN', 1, 1 if args.run else 0)
     set_var(ifo, 'DIRECTOR_STILLS', 1, args.stills)
+    set_var(ifo, 'DIRECTOR_OBJECTS', 1, math.ceil(getattr(args, 'objects', None) or 0))
     ifo['Mod_OnModLoad'] = {'type': 'resref', 'value': 'dir_load'}
     write_gff(ifo, ifo_path)
     # The anchor only has to spawn: the middle of the first shot's area will do.
@@ -2498,10 +2501,10 @@ def log_in(slog, size, screenshot=None, raise_window=True, restart=None, slow=No
 
 
 def markers(slog, quiet):
-    """The director's markers in the server log, as (what, rest): ROLL, STILL, CUT, END, skip or event. Stops after
-    END; dies if the log goes quiet for quiet seconds."""
+    """The director's markers in the server log, as (what, rest): ROLL, OBJECT, STILL, CUT, END, skip or event. Stops
+    after END; dies if the log goes quiet for quiet seconds."""
     for line in slog.lines(quiet):
-        m = re.search(r'DIRECTOR: (ROLL|STILL|CUT|END|skip|event)(.*)', line)
+        m = re.search(r'DIRECTOR: (ROLL|OBJECT|STILL|CUT|END|skip|event)(.*)', line)
         if not m:
             continue
         what, rest = m.group(1), m.group(2).strip()
@@ -2718,16 +2721,351 @@ def camera_record(still, shot, angle, server, camera, before=None):
     return record
 
 
-def take_stills(slog, out, db, client=None, binary=None):
+# --objects (README: Objects in a still): what the server logs of the objects near a still, projected through the
+# client's camera into the picture.
+OBJECTS_WITHIN = 60.0        # metres from the shot's pivot (or walker) the server lists objects within
+# Boxes (lowest, highest corner, metres) for an object whose model can't be read: a part-based creature's has none.
+GUESSED_BOX = {'placeable': ((-0.5, -0.5, 0.0), (0.5, 0.5, 1.5)), 'creature': ((-0.4, -0.4, 0.0), (0.4, 0.4, 1.9)),
+               'door': ((-1.0, -0.2, 0.0), (1.0, 0.2, 3.0))}
+MESH_NODES = ('trimesh', 'skin', 'danglymesh', 'animmesh')
+
+
+def read_2da(text):
+    """A 2da's rows as {row: {column: value}} (**** as None)."""
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if not lines or not lines[0].startswith('2DA'):
+        return {}
+    body = lines[1:]
+    if body and body[0].split()[0].upper() == 'DEFAULT:':
+        body = body[1:]
+    if not body:
+        return {}
+    columns, rows = body[0].split(), {}
+    for line in body[1:]:
+        try:
+            cells = shlex.split(line, posix=True)
+        except ValueError:
+            cells = line.split()
+        if cells and cells[0].isdigit():
+            rows[int(cells[0])] = {c: (None if v == '****' else v) for c, v in zip(columns, cells[1:])}
+    return rows
+
+
+def quat_rotate(q, v):
+    """v rotated by the unit quaternion q (w, x, y, z)."""
+    w, x, y, z = q
+    return [(1 - 2 * (y * y + z * z)) * v[0] + 2 * (x * y - w * z) * v[1] + 2 * (x * z + w * y) * v[2],
+            2 * (x * y + w * z) * v[0] + (1 - 2 * (x * x + z * z)) * v[1] + 2 * (y * z - w * x) * v[2],
+            2 * (x * z - w * y) * v[0] + 2 * (y * z + w * x) * v[1] + (1 - 2 * (x * x + y * y)) * v[2]]
+
+
+def quat_mul(a, b):
+    w1, x1, y1, z1 = a
+    w2, x2, y2, z2 = b
+    return [w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2, w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2, w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2]
+
+
+def box_corners(lo, hi):
+    return [[(lo, hi)[i & 1][0], (lo, hi)[i >> 1 & 1][1], (lo, hi)[i >> 2 & 1][2]] for i in range(8)]
+
+
+MODEL_POINTS = 600   # at most this many of a model's points are projected (an ASCII model's vertices, evenly picked)
+
+
+def extent_of(nodes):
+    """The points of the meshes of nodes, in the model's frame (at most MODEL_POINTS): nodes is {name: (parent,
+    position, orientation (w, x, y, z), points or None)}, each node's points in its own frame, placed by its
+    parents'."""
+    placed = {}
+
+    def place(name, depth=0):
+        if name not in placed:
+            parent, pos, rot, _ = nodes[name]
+            if parent in nodes and depth < 64:
+                ppos, prot = place(parent, depth + 1)
+                placed[name] = ([a + b for a, b in zip(ppos, quat_rotate(prot, pos))], quat_mul(prot, rot))
+            else:
+                placed[name] = (list(pos), list(rot))
+        return placed[name]
+
+    points = []
+    for name, (_, _, _, pts) in nodes.items():
+        if pts:
+            pos, rot = place(name)
+            points += [[a + b for a, b in zip(pos, quat_rotate(rot, p))] for p in pts]
+    if not points:
+        return None
+    if len(points) > MODEL_POINTS:
+        # the outermost first along each axis, so the picked ones still reach the model's edges
+        ends = {id(max(points, key=lambda p: k * p[i])): None for i in range(3) for k in (-1, 1)}
+        keep = [p for p in points if id(p) in ends]
+        step = len(points) / (MODEL_POINTS - len(keep))
+        points = keep + [points[int(i * step)] for i in range(MODEL_POINTS - len(keep))]
+    return points
+
+
+def ascii_points(text):
+    """An ASCII model's drawn meshes' vertices (its geometry, not its animations), in the model's frame."""
+    nodes, node, verts, in_geom = {}, None, 0, False
+    for line in text.splitlines():
+        words = line.split()
+        if not words:
+            continue
+        key = words[0].lower()
+        if verts:
+            verts -= 1
+            if node and node[3] is not None and len(words) >= 3:
+                node[3].append([float(w) for w in words[:3]])
+            continue
+        if key == 'beginmodelgeom':
+            in_geom = True
+        elif key == 'endmodelgeom':
+            in_geom = False
+        elif not in_geom:
+            continue
+        elif key == 'node' and len(words) >= 3:
+            node = [None, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [] if words[1].lower() in MESH_NODES else None]
+            nodes[words[2].lower()] = node
+        elif key == 'endnode':
+            node = None
+        elif node is None:
+            continue
+        elif key == 'parent' and len(words) >= 2:
+            node[0] = words[1].lower()
+        elif key == 'position' and len(words) >= 4:
+            node[1] = [float(w) for w in words[1:4]]
+        elif key == 'orientation' and len(words) >= 5:
+            x, y, z, a = (float(w) for w in words[1:5])
+            n = math.sqrt(x * x + y * y + z * z) or 1.0
+            node[2] = [math.cos(a / 2)] + [c / n * math.sin(a / 2) for c in (x, y, z)]
+        elif key == 'render' and len(words) >= 2 and words[1] == '0':
+            node[3] = None   # drawn by nothing (a shadow or a helper)
+        elif key == 'verts' and len(words) >= 2:
+            verts = int(words[1])
+    return extent_of({k: tuple(v) for k, v in nodes.items()})
+
+
+def binary_points(data):
+    """A compiled model's drawn meshes' vertices (or a mesh's box's corners, if they can't be read), in the model's
+    frame: placed by its node's and parents' position and orientation controllers. Offsets: plenarius/nwn-mdl-spec
+    spec/binary.md (MDL-BIN-002 file header, -020 node, -043 mesh) and ksy/nwn_mdl.ksy."""
+    base = 12
+    u32 = lambda o: struct.unpack_from('<I', data, base + o)[0]
+    raw = struct.unpack_from('<I', data, 4)[0]
+    nodes = {}
+
+    def node(off, parent, depth):
+        if depth > 64 or off + base + 112 > len(data):
+            return
+        name = data[base + off + 32:base + off + 64].split(b'\0')[0].decode('latin-1').lower() or f'@{off}'
+        children, nchildren = u32(off + 72), u32(off + 76)
+        keys, nkeys, values = u32(off + 84), u32(off + 88), u32(off + 96)
+        flags = u32(off + 108)
+        pos, rot = [0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]
+        for k in range(nkeys):
+            ctype, _, _, vi, cols = struct.unpack_from('<IHHHB', data, base + keys + 12 * k)
+            if ctype == 8:
+                pos = list(struct.unpack_from('<3f', data, base + values + 4 * vi))
+            elif ctype == 20:
+                x, y, z, w = struct.unpack_from('<4f', data, base + values + 4 * vi)
+                rot = [w, x, y, z]
+        pts = None
+        mesh = base + off + 112   # (the mesh header, after the node's)
+        if flags & 0x20 and not flags & 0x200 and struct.unpack_from('<I', data, mesh + 108)[0]:
+            lo = struct.unpack_from('<3f', data, mesh + 20)
+            hi = struct.unpack_from('<3f', data, mesh + 32)
+            if all(math.isfinite(c) and abs(c) < 1e4 for c in lo + hi) and all(a <= b for a, b in zip(lo, hi)):
+                # its vertices (in the raw data), else the corners of its box
+                verts, count = struct.unpack_from('<IH', data, mesh + 444)
+                at = base + raw + verts
+                if 0 < count and at + 12 * count <= len(data):
+                    pts = [list(struct.unpack_from('<3f', data, at + 12 * i)) for i in range(count)]
+                    if not all(lo[i] - 0.01 <= p[i] <= hi[i] + 0.01 for p in pts for i in range(3)):
+                        pts = None
+                pts = pts or box_corners(lo, hi)
+        nodes[name] = (parent, pos, rot, pts)
+        for c in range(nchildren):
+            node(u32(children + 4 * c), name, depth + 1)
+
+    try:
+        node(u32(72), None, 0)
+    except struct.error:
+        return None
+    return extent_of(nodes)
+
+
+def model_points(data):
+    """Points round a model's meshes (compiled or ASCII) in its frame, or None."""
+    if data[:4] == b'\0\0\0\0':
+        return binary_points(data)
+    return ascii_points(data.decode('latin-1'))
+
+
+class ObjectModels:
+    """Objects' models' boxes, by their appearance rows, from the game, the module's haks and the module."""
+    TWODAS = {'placeable': ('placeables.2da', 'ModelName'), 'creature': ('appearance.2da', 'RACE'),
+              'door': ('doortypes.2da', 'Model'), 'generic': ('genericdoors.2da', 'ModelName')}
+
+    def __init__(self, game, erfs, dirs, work):
+        self.game, self.erfs, self.dirs = game, erfs, dirs
+        self.dir = os.path.join(work, 'objects')
+        os.makedirs(self.dir, exist_ok=True)
+        self.twodas, self.extents = {}, {}
+
+    def extract(self, names):
+        names = [n for n in names if not os.path.exists(os.path.join(self.dir, n))]
+        if names:
+            subprocess.run(['nwn_resman_extract', '--quiet', '--root', self.game] +
+                           (['--erfs', ','.join(self.erfs)] if self.erfs else []) +
+                           (['--dirs', ','.join(self.dirs)] if self.dirs else []) + ['-d', self.dir] + names,
+                           capture_output=True)
+
+    def twoda(self, kind):
+        name = self.TWODAS[kind][0]
+        if name not in self.twodas:
+            self.extract([name])
+            path = os.path.join(self.dir, name)
+            self.twodas[name] = read_2da(open(path, encoding='latin-1').read()) if os.path.exists(path) else {}
+        return self.twodas[name]
+
+    def model(self, obj):
+        """The model an object (an OBJECT line's) is drawn with, or None (a part-based creature: many)."""
+        kind, row = obj.get('type'), obj.get('appearance', 0)
+        if kind == 'door' and not row:
+            kind, row = 'generic', obj.get('generic', 0)
+        if kind not in self.TWODAS:
+            return None
+        cells = self.twoda(kind).get(row) or {}
+        if kind == 'creature' and (cells.get('MODELTYPE') or '').upper().startswith('P'):
+            return None
+        name = cells.get(self.TWODAS[kind][1])
+        return name.lower() if name else None
+
+    def boxes(self, objects):
+        """{model: its points (model_points) or None} for objects' models, read in one go."""
+        models = {self.model(o) for o in objects} - {None}
+        self.extract(sorted(m + '.mdl' for m in models if m not in self.extents))
+        for m in models:
+            if m not in self.extents:
+                path = os.path.join(self.dir, m + '.mdl')
+                try:
+                    with open(path, 'rb') as f:
+                        self.extents[m] = model_points(f.read())
+                except (OSError, ValueError, IndexError, struct.error):
+                    self.extents[m] = None
+        return {m: self.extents[m] for m in models}
+
+
+def project(camera, point, size):
+    """A world point's pixel (x, y) in the still and its depth in front of the eye (metres), through the client's
+    camera (read_camera's: the eye, its orientation, its vertical view angle); None behind the near clip."""
+    w, h = (int(n) for n in size.split('x'))
+    q = camera['orientation']
+    rel = [p - e for p, e in zip(point, camera['eye'])]
+    inv = [q[0], -q[1], -q[2], -q[3]]
+    cx, cy, cz = quat_rotate(inv, rel)   # the camera's own frame: x right, y up, looking down -z
+    near = (camera.get('clip') or [0.1])[0]
+    if -cz < near:
+        return None
+    f = 1 / math.tan(math.radians(camera['fov']) / 2)
+    return ((1 + f * cx / -cz * h / w) * w / 2, (1 - f * cy / -cz) * h / 2, -cz)
+
+
+def objects_in_view(objects, camera, size, boxes, models):
+    """The objects (OBJECT lines') whose model is in the still, nearest the eye first, each with the box round its
+    model's points' pixels (x0, y0, x1, y1, cut to the still), the pixels of its base (its position) and its middle
+    (half its height over its position; None out of the picture), whether it reaches past the still's edge (partly) and whether its box is its
+    model's or a guess (a part-based creature, or a model that couldn't be read)."""
+    w, h = (int(n) for n in size.split('x'))
+    far = (camera.get('clip') or [0, 1e9])[1]
+    seen = []
+    for obj in objects:
+        model = models.model(obj)
+        box = boxes.get(model)
+        points = box or box_corners(*GUESSED_BOX.get(obj.get('type'), GUESSED_BOX['placeable']))
+        scale = obj.get('scale') or 1.0
+        turn = math.radians(obj.get('facing', 90.0) - 90.0)   # a model faces north (+y) at facing 90
+        c, sn = math.cos(turn), math.sin(turn)
+        pos = obj['position']
+        pixels = []
+        for x, y, z in points:
+            x, y, z = x * scale, y * scale, z * scale
+            p = project(camera, [pos[0] + c * x - sn * y, pos[1] + sn * x + c * y, pos[2] + z], size)
+            if p:
+                pixels.append(p)
+        base = project(camera, pos, size)
+        middle = project(camera, [pos[0], pos[1], pos[2] + scale * (min(p[2] for p in points) +
+                                                                     max(p[2] for p in points)) / 2], size)
+        if not pixels or min(p[2] for p in pixels) > far:
+            continue
+        x0, y0 = min(p[0] for p in pixels), min(p[1] for p in pixels)
+        x1, y1 = max(p[0] for p in pixels), max(p[1] for p in pixels)
+        if x1 < 0 or y1 < 0 or x0 >= w or y0 >= h:
+            continue
+        cut = [max(0, round(x0)), max(0, round(y0)), min(w - 1, round(x1)), min(h - 1, round(y1))]
+        inside = lambda p: [int(p[0]), int(p[1])] if p and 0 <= p[0] < w and 0 <= p[1] < h else None
+        # Its number: at its base, else its middle, else toward its base (or middle) off the picture, at its box's edge.
+        toward = inside(base) or inside(middle) or base or middle
+        label = ([min(max(round(toward[0]), cut[0]), cut[2]), min(max(round(toward[1]), cut[1]), cut[3])] if toward
+                 else cut[:2])
+        seen.append({**{k: obj.get(k) for k in ('type', 'tag', 'resref', 'name', 'position', 'facing')},
+                     'model': model, 'distance': round(math.dist(camera['eye'], pos), 2), 'box': cut,
+                     'base': inside(base), 'middle': inside(middle), 'label': label,
+                     'partly': len(pixels) < len(points) or cut != [round(x0), round(y0), round(x1), round(y1)],
+                     'size': 'model' if box else 'guessed'})
+    seen.sort(key=lambda o: o['distance'])
+    for n, o in enumerate(seen, 1):
+        o['n'] = n
+    return seen
+
+
+def label_still(still, seen, path, size=STILLS_SIZE):
+    """A copy of the still with each object's box and its number (at its label: objects_in_view); the nearest drawn
+    last, on top."""
+    colours = ['yellow', 'cyan', 'magenta', 'lime', 'orange', 'white']
+    w, h = (int(n) for n in size.split('x'))
+    filters = []
+    for o in reversed(seen):
+        x0, y0, x1, y1 = o['box']
+        colour = colours[(o['n'] - 1) % len(colours)]
+        filters.append(f'drawbox=x={x0}:y={y0}:w={max(1, x1 - x0)}:h={max(1, y1 - y0)}:color={colour}@0.9:t=2')
+        tx, ty = min(max(0, o['label'][0] - 6), w - 30), min(max(0, o['label'][1] - 10), h - 24)
+        filters.append(f"drawtext=text='{o['n']}':x={tx}:y={ty}:fontsize=20:fontcolor={colour}"
+                       ':box=1:boxcolor=black@0.6:boxborderw=4')
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', still] + (['-vf', ','.join(filters)] if filters else [])
+                   + ['-frames:v', '1', path], check=False)
+
+
+def write_objects(path, record, objects, models, size):
+    """--objects: <still>.objects.json, the objects in the still, and <still>.objects.png, the still labelled.
+    Returns how many are in it, or None if the camera wasn't read."""
+    camera = record.get('client') or {}
+    if not camera.get('eye'):
+        return None
+    seen = objects_in_view(objects, camera, size, models.boxes(objects), models)
+    base = os.path.splitext(path)[0]
+    with open(base + '.objects.json', 'w') as f:
+        json.dump({'still': os.path.basename(path), 'near': len(objects), 'objects': seen}, f, indent=1)
+    label_still(path, seen, base + '.objects.png', size)
+    return len(seen)
+
+
+def take_stills(slog, out, db, client=None, binary=None, models=None):
     """Save every still the server asks for (STILL n) as out/<shot>-NN.png, counting each in db so the server turns
     to the next angle, with the client's camera beside it (<shot>-NN.camera.json; binary: the Linux client's, to read
-    it by), and a contact sheet per shot (<shot>-sheet.png). Returns the sheets."""
-    name, stills, previous, sheets, memory = '', [], None, [], None
+    it by), and a contact sheet per shot (<shot>-sheet.png). models (--objects, an ObjectModels): the objects in each
+    still too (<shot>-NN.objects.json and .objects.png). Returns the sheets."""
+    name, stills, previous, sheets, memory, near = '', [], None, [], None, []
     # The longest wait between markers is a slow client loading an area.
     for what, rest in markers(slog, 600):
         if what == 'ROLL':
             name, stills = re.sub(r'[^A-Za-z0-9_-]', '', rest), []
             log(f'stills of {name}')
+        elif what == 'OBJECT':
+            obj = parse_json(rest.partition(' ')[2])
+            if obj and obj.get('position'):
+                near.append(obj)
         elif what == 'STILL':
             if client and client.poll() is not None:
                 die(f'the game client stopped (exit {client.returncode}); see {out}/client.log')
@@ -2749,6 +3087,11 @@ def take_stills(slog, out, db, client=None, binary=None):
             with sqlite3.connect(db, timeout=30) as conn:
                 conn.execute('UPDATE stills SET n = n + 1')
             log(f'  still {angle}' + camera_summary(record))
+            if models:
+                seen = write_objects(path, record, near, models, STILLS_SIZE)
+                log(f'  {seen} of {len(near)} objects near it in the still' if seen is not None
+                    else '  objects not placed: the camera was not read')
+            near = []
         elif what == 'CUT' and stills:
             # -sheet: a spot's name can end in two digits (its y), as the stills do (-NN).
             sheets.append(os.path.join(out, name + '-sheet.png'))
@@ -2912,7 +3255,9 @@ def cmd_film(args):
                       raise_window=not offscreen, restart=relaunch, slow=getattr(args, 'slow', None),
                       local=args.local)
         if args.stills:
-            take_stills(slog, out, db, clients[-1], None if args.windows else client_binary(game))
+            models = ObjectModels(game, [os.path.join(args.hak_dir, h + '.hak') for h in reversed(args.module_haks)],
+                                  [os.path.join(work, 'module')], work) if args.objects else None
+            take_stills(slog, out, db, clients[-1], None if args.windows else client_binary(game), models)
         else:
             # The longest shot: --seconds, or a flight's own length.
             longest = max([args.seconds] + [spec['keys'][-1]['t'] for kind, _, spec, _ in args.shot_specs
@@ -3070,6 +3415,10 @@ def main():
     f.add_argument('--no-fog', action='store_true',
                    help="film with the areas' fog off and drawn out to 1000 m (default: the area's fog and far clip, "
                         'or the look\'s)')
+    f.add_argument('--objects', type=float, nargs='?', const=OBJECTS_WITHIN, metavar='METRES',
+                   help='stills: beside each still, the placeables, creatures and doors in it, with their tag, '
+                        'resref, position and box in the picture (<still>.objects.json), and the still with their '
+                        f'boxes numbered (<still>.objects.png); those within METRES of the shot ({OBJECTS_WITHIN:g})')
     f.add_argument('--slow', type=float, metavar='FACTOR',
                    help='videos: run the game on a clock slowed to FACTOR of real time (0.1: ten times slower), '
                         'recorded so the video plays at game speed, with every frame drawn; for a client drawing a '
@@ -3138,6 +3487,13 @@ def main():
                 die('--sound is for videos; stills have none')
             if args.cpu and args.windows:
                 die("--sound with --cpu takes the Linux client only (its sound file is OpenAL Soft's)")
+        if args.objects is not None:
+            if not args.stills:
+                die('--objects is for stills (--stills N)')
+            if args.windows:
+                die("--objects takes the Linux client only: it places objects by the client's camera, read from it")
+            if not 0 < args.objects <= 1000:
+                die('--objects: METRES is more than 0 and at most 1000')
         if args.slow is not None:
             if not 0.01 <= args.slow < 1:
                 die('--slow is a factor from 0.01 to just under 1 (0.1: ten times slower)')

@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **`--objects [METRES]`: which placed object is which in a still.** Beside each still, the placeables, creatures
+  and doors in it, with tag, resref, position and their box in the picture (`<name>-NN.objects.json`), and the still
+  with them numbered (`<name>-NN.objects.png`) ([README: Objects in a still](README.md#objects-in-a-still)).
 - **A `--local` client that doesn't join its own server within 2 minutes is started again once**, as one the Docker
   server refuses already was: on a busy machine one of two clients started together stalled before its server was up,
   and the run failed. The run's log, and the error if the second try stalls too, say what the client's log last said;

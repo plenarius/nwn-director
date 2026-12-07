@@ -38,6 +38,8 @@
 //                            campaign database "director", table stills); a flight with "poses"
 //                            (director.py: where the carrier and camera are at each still) stops at each
 //   DIRECTOR_NO_FOG  int     TRUE: no fog in any shot, a look's included
+//   DIRECTOR_OBJECTS int     stills: the placeables, creatures and doors within this many metres of the shot are
+//                            logged before each still (OBJECT lines), for director.py's --objects
 //
 // A spot's "camera" ({"dist", "pitch", "pivot"}, director.py's --eye and --distance) replaces
 // DIRECTOR_SPOT_DIST, _PITCH and DIRECTOR_PIVOT_HEIGHT.
@@ -49,6 +51,7 @@
 //   "DIRECTOR: STILL <n> {}" stills: the camera is at angle n; save it, then count it. The JSON is the still as the
 //                            server has it, for director.py's camera log: the area, the walker the camera follows,
 //                            and the camera asked for
+//   "DIRECTOR: OBJECT <n> {}" --objects: an object near the still at angle n (before its STILL line)
 //   "DIRECTOR: CUT"          stop recording
 //   "DIRECTOR: END"          all shots done
 //   "DIRECTOR: event ..."    an event ran
@@ -64,6 +67,7 @@ const float DIRECTOR_SPOT_DIST = 9.0;
 const float DIRECTOR_SPOT_PITCH = 68.0;
 const float DIRECTOR_EVENT_DELAY = 3.0;     // seconds into a spot before its event runs
 const float DIRECTOR_PIVOT_HEIGHT = 1.0;    // metres above the walker or pivot the camera turns round (not flights)
+const int DIRECTOR_OBJECTS_MAX = 300;       // --objects: at most this many logged a still
 
 void Dir_Log(string sMsg)
 {
@@ -801,6 +805,7 @@ int Dir_StillsSaved()
 
 void Dir_Still(object oCam, object oWalker, int nShot, int nAngle);
 void Dir_StillAsk(object oCam, object oWalker, int nShot, int nAngle);
+void Dir_StillObjects(object oCam, int nAngle, location lAt);
 
 // Still nAngle's camera: a flight's pose (its pivot too), else a spot's angle. Returns what was asked, for the log.
 json Dir_StillCam(object oCam, json jShot, int nAngle)
@@ -902,12 +907,94 @@ void Dir_StillAsk(object oCam, object oWalker, int nShot, int nAngle)
     jCam = JsonObjectSet(jCam, "facing", JsonFloat(GetFacing(oCam)));
     jStill = JsonObjectSet(jStill, "cameraman", JsonObjectSet(jCam, "area", JsonString(GetResRef(GetArea(oCam)))));
     jStill = JsonObjectSet(jStill, "asked", jAsked);
+    Dir_StillObjects(oCam, nAngle, GetIsObjectValid(oPivot) ? GetLocation(oPivot) : GetLocation(oWalker));
     Dir_Log("STILL " + IntToString(nAngle) + " " + JsonDump(jStill));
     // The first angle's black lifts a little after it is asked for, so that director.py, reading the log, sees the
     // black even on a fast client.
     if (nAngle == 0)
         DelayCommand(2.0, StopFade(oCam));
     DelayCommand(0.5, Dir_StillWait(oCam, oWalker, nShot, nAngle, 0.5));
+}
+
+json Dir_Vector(vector v)
+{
+    return JsonArrayInsert(JsonArrayInsert(JsonArrayInsert(JsonArray(), JsonFloat(v.x)), JsonFloat(v.y)), JsonFloat(v.z));
+}
+
+// An int field of an ObjectToJson GFF (0 if it has none).
+int Dir_GffInt(json jGff, string sField)
+{
+    return JsonGetInt(JsonObjectGet(JsonObjectGet(jGff, sField), "value"));
+}
+
+// A placeable, creature or door for --objects: not the cameraman or nwn-director's own.
+int Dir_StillObject(object o, object oCam)
+{
+    int nType = GetObjectType(o);
+    string sTag = GetTag(o);
+    return (nType == OBJECT_TYPE_PLACEABLE || nType == OBJECT_TYPE_CREATURE || nType == OBJECT_TYPE_DOOR) && o != oCam
+        && GetStringLeft(sTag, 8) != "DIRECTOR" && sTag != "DIR_TMP";
+}
+
+// --objects: each placeable, creature and door within DIRECTOR_OBJECTS m of lAt (but nwn-director's own and the
+// cameraman) as an OBJECT line: director.py finds which are in the still and where (its model's appearance row).
+void Dir_StillObjects(object oCam, int nAngle, location lAt)
+{
+    float fWithin = IntToFloat(GetLocalInt(GetModule(), "DIRECTOR_OBJECTS"));
+    if (fWithin <= 0.0)
+        return;
+    // The nearest DIRECTOR_OBJECTS_MAX: the cut-off distance first, as the area's order is not by distance (in a
+    // forest of placeable trees the cap would drop near ones). GetNearestObjectToLocation's nth repeats and skips
+    // objects hundreds deep.
+    object oArea = GetAreaFromLocation(lAt);
+    json jDist = JsonArray();
+    object o = GetFirstObjectInArea(oArea);
+    while (GetIsObjectValid(o))
+    {
+        if (Dir_StillObject(o, oCam))
+        {
+            float fDist = GetDistanceBetweenLocations(GetLocation(o), lAt);
+            if (fDist <= fWithin)
+                jDist = JsonArrayInsert(jDist, JsonFloat(fDist));
+        }
+        o = GetNextObjectInArea(oArea);
+    }
+    if (JsonGetLength(jDist) > DIRECTOR_OBJECTS_MAX)
+    {
+        jDist = JsonArrayTransform(jDist, JSON_ARRAY_SORT_ASCENDING);
+        fWithin = JsonGetFloat(JsonArrayGet(jDist, DIRECTOR_OBJECTS_MAX - 1));
+    }
+    int n;
+    o = GetFirstObjectInArea(oArea);
+    while (GetIsObjectValid(o) && n < DIRECTOR_OBJECTS_MAX)
+    {
+        int nType = GetObjectType(o);
+        if (Dir_StillObject(o, oCam) && GetDistanceBetweenLocations(GetLocation(o), lAt) <= fWithin)
+        {
+            string sTag = GetTag(o);
+            json j = JsonObjectSet(JsonObject(), "type", JsonString(nType == OBJECT_TYPE_PLACEABLE ? "placeable"
+                : nType == OBJECT_TYPE_CREATURE ? "creature" : "door"));
+            j = JsonObjectSet(j, "tag", JsonString(sTag));
+            j = JsonObjectSet(j, "resref", JsonString(GetResRef(o)));
+            j = JsonObjectSet(j, "name", JsonString(GetName(o)));
+            j = JsonObjectSet(j, "position", Dir_Vector(GetPosition(o)));
+            j = JsonObjectSet(j, "facing", JsonFloat(GetFacing(o)));
+            j = JsonObjectSet(j, "scale", JsonFloat(GetObjectVisualTransform(o, OBJECT_VISUAL_TRANSFORM_SCALE)));
+            if (nType == OBJECT_TYPE_CREATURE)
+                j = JsonObjectSet(j, "appearance", JsonInt(GetAppearanceType(o)));
+            else
+            {
+                // (no NWScript call gives a placeable's or door's appearance: their GFF does)
+                json jGff = ObjectToJson(o);
+                j = JsonObjectSet(j, "appearance", JsonInt(Dir_GffInt(jGff, "Appearance")));
+                if (nType == OBJECT_TYPE_DOOR)
+                    j = JsonObjectSet(j, "generic", JsonInt(Dir_GffInt(jGff, "GenericType")));
+            }
+            Dir_Log("OBJECT " + IntToString(nAngle) + " " + JsonDump(j));
+            n++;
+        }
+        o = GetNextObjectInArea(oArea);
+    }
 }
 
 // ROLL, then track: always in this order, so a recording never starts after its CUT.

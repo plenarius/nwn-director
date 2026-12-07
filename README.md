@@ -144,6 +144,7 @@ Options (`./director.py film --help` for all of them):
 | `--fps N` | frames a second the videos are recorded at, constant (default 30) |
 | `--master` | record losslessly (4:4:4, uncompressed sound), then make each video a ProRes 422 HQ `.mov`, to edit, and a high-quality `.mp4`, to watch, once every shot is recorded |
 | `--stills N` | spots as N stills and a contact sheet instead of a video, drawn on the CPU in a virtual display; flights as N stills along the flight ([Stills along a flight](#stills-along-a-flight)) |
+| `--objects [METRES]` | with `--stills`: beside each still, the placeables, creatures and doors in it (tag, resref, position, box in the picture) and a copy of the still with them numbered; those within METRES of the shot (default 60) ([Objects in a still](#objects-in-a-still)) |
 | `--eye M[,M...]`, `--distance M[,M...]` | a spot's camera M metres over the spot's ground and M metres from it ([Camera height](#camera-height)); a list films each spot once per pair |
 | `--no-fog` | no fog in any shot (a look's too), and the far clip out to 1000 m |
 | `--slow FACTOR` | run the game on a slowed clock (0.1: ten times slower) for a video whose every frame is drawn, played at game speed ([A slowed clock](#a-slowed-clock)) |
@@ -202,6 +203,46 @@ two places: the **server** (the `STILL` line dir_load writes) and the **client's
 The client's fields are read at offsets found in the Linux client's disassembly (8193.37, `CAMERA_LAYOUT` in
 director.py, which says where each comes from). The camera's and its behaviour's types are checked first, so a client
 build that keeps them elsewhere gives `client.unread`, never wrong numbers. The Windows client (`--windows`) isn't read.
+
+## Objects in a still
+
+With `--objects`, each still also gets `<name>-NN.objects.json`, the placeables, creatures and doors it shows, and
+`<name>-NN.objects.png`, the still with a numbered box round each, so you can tell which placed object is which before
+moving one:
+
+```sh
+./director.py film mymodule.mod --local --stills 4 --spot myarea@40,60 --objects
+```
+
+Before each still the server lists every placeable, creature and door within 60 m of the shot's pivot (`--objects
+30`: 30 m), the nearest 300 in a dense area, leaving out nwn-director's own. director.py reads each one's model (from its appearance
+row in `placeables.2da`, `appearance.2da` or `doortypes.2da`/`genericdoors.2da`, out of the game, the module's haks
+and the module), turns and scales its points as the object is placed, and projects them through the client's camera
+from [the camera log](#the-camera-log). The run's log says how many of those near it are in each still.
+
+| Field | What |
+|---|---|
+| `n` | its number in the labelled picture: 1 is the nearest the eye |
+| `type`, `tag`, `resref`, `name` | what it is |
+| `position`, `facing` | where it stands (x y z, m) and the way it faces (degrees, 0 east) |
+| `model`, `distance` | the model it is drawn with, and how far it is from the eye (m) |
+| `box` | the picture's pixels round it: x0 y0 x1 y1, from the top left, cut at the picture's edges |
+| `base`, `middle` | the pixels of its position (a tree's foot) and of half its height over it (`null` out of the picture) |
+| `label` | where its number is drawn: at its base, else its middle, else at its box's edge toward where it stands off the picture |
+| `partly` | it reaches past the picture's edge (or behind the eye) |
+| `size` | `model`: the box is round the model's own vertices; `guessed`: a standard size, for a part-based creature (which has no single model) or a model that couldn't be read |
+
+In a dense area (a forest of placeable trees) the far ones crowd the top of the picture: a smaller radius (`--objects
+25`) keeps the labels readable.
+
+The boxes don't know what hides what: an object behind another, a wall or a waterfall still gets its box, and boxes
+overlap where objects do. The nearest is drawn last, on top. It needs the Linux client, whose camera is read
+(`client.unread` in the camera log: no objects).
+
+Checked on an area with five boulders placed round a spot: the four in front of the camera were numbered nearest
+first, each box round its rock as drawn, the one hidden behind another boxed where it stood, and the one behind the
+camera left out. In a forest of 615 placeable trees, `--objects 1000` logged exactly the 300 nearest; each near tree's
+number sat at its foot (on a slope a little below, where the tree is placed in the ground).
 
 ## Camera height
 
