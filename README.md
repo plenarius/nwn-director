@@ -147,6 +147,7 @@ Options (`./director.py film --help` for all of them):
 | `--objects [METRES]` | with `--stills`: beside each still, the placeables, creatures and doors in it (tag, resref, position, box in the picture) and a copy of the still with them numbered; those within METRES of the shot (default 60) ([Objects in a still](#objects-in-a-still)) |
 | `--eye M[,M...]`, `--distance M[,M...]` | a spot's camera M metres over the spot's ground and M metres from it ([Camera height](#camera-height)); a list films each spot once per pair |
 | `--fov DEGREES` | the camera's view angle, top to bottom, for every shot: less zooms in (the game's is 45) ([Zoom](#zoom)) |
+| `--clearance M` | how high over the ground a flight's camera keeps all the way, not only at its keys (default 1 m) ([Ground clearance](#ground-clearance)) |
 | `--no-fog` | no fog in any shot (a look's too), and the far clip out to 1000 m |
 | `--slow FACTOR` | run the game on a slowed clock (0.1: ten times slower) for a video whose every frame is drawn, played at game speed ([A slowed clock](#a-slowed-clock)) |
 | `--time TIME,TIME` | film every shot at each of these times of day: `dawn`, `day`, `dusk`, `night` or an hour 0 to 23, in the area's own light ([Time of day](#time-of-day)) |
@@ -499,6 +500,28 @@ How it flies, and why (measured off screen on a GTX 1050 with 4 cores, by the im
 - **The camera passes through what is in its way** (collision is off for flights, so it doesn't jump when ground comes
   between it and the carrier): plan the keys clear of trees, rocks and walls, with the carrier on walkable ground. A
   carrier that meets a placeable walks round it.
+
+### Ground clearance
+
+Between keys a flight's camera goes where the carrier and the engine's camera moves take it, and with collision off
+(so it doesn't jump) a low pass could go through a crest between two keys. So nwn-director reads the area's ground
+from its tiles' walkmeshes (the module's haks and the game's, every face: water and cliffs too) and follows the eye
+along the whole flight, every 0.025 s, both as the engine's transitions move it (the video) and as the keys' cameras
+eased (the stills). Where the eye would come within `--clearance` metres (default 1) of the ground under it, the
+pivot is raised frame by frame, so the picture rises without tilting: the lift rises over 2 s before the crest and
+settles over 2 s after it, and crests within 4 s of each other make one lift rather than a bob between them. Each
+lift is in the run's log (when, how much, how far the eye was too low and where), in `<shot>.lifts.json` beside the
+video or stills, and in each still's [camera log](#the-camera-log) (`lifted`, and `server.asked.lift`, the still's
+own). Lifts and cranes are set frame by frame and share the 120 s limit. Only the ground is checked, not placeables
+(rocks, trees): plan keys clear of those.
+
+The walkmesh heights were checked against a Landscaper area's own height grid (half of 400 points within 0.002 m,
+nine in ten within 0.15 m), and the tiles' turns against two of the game's modules (heights either side of a tile
+edge matched to 0.03 m, against 0.7 m turned the other way).
+
+Checked on a 78 s low pass over a dune desert, its keys 0.6 to 2 m over the pivot: the planner lifted it three
+times (0.45, 1.99 and 1.40 m; at 38.7 s the eye would have been about 1 m under a crest), and a frame of every second
+of the video showed the camera over the sand throughout, with no step where a lift began or ended.
 
 ### Stills along a flight
 

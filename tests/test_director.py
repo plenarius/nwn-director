@@ -701,6 +701,121 @@ FLIGHT = {'area': 'vale', 'pivot': 3, 'ease': 3, 'keys': [
     {'t': 30, 'at': [56, 58], 'distance': 8, 'pitch': 76}]}
 
 
+WOK = """#MAXWALKMESH  ASCII
+beginwalkmeshgeom slope
+node aabb slope_wg
+  parent slope
+  position 0 0 1
+  orientation 0 0 0 0
+  verts 4
+    -5 -5 0
+    5 -5 2
+    5 5 2
+    -5 5 0
+  faces 2
+    0 1 2 1 0 0 0 1
+    0 2 3 1 0 0 0 1
+endnode
+endwalkmeshgeom slope
+"""
+
+
+class FakeGround:
+    def __init__(self, f):
+        self.height = f
+
+
+# A flight east along y 50, the eye 1 m over the pivot (2 m over the carrier) and 5.7 m behind it: 3 m over flat
+# ground.
+LOW_PASS = {'area': 'dunes', 'pivot': 2, 'ease': 1, 'keys': [
+    {'t': 0, 'at': [20, 50], 'height': 3, 'pitch': 80, 'heading': 0},
+    {'t': 12, 'at': [80, 50], 'height': 3, 'pitch': 80, 'heading': 0}]}
+
+
+def crest(x, y, at=50.0, high=4.0, half=3.0):
+    return high * max(0.0, 1 - abs(x - at) / half)
+
+
+class Clearance(unittest.TestCase):
+    """A flight's eye kept over the ground between its keys (README: Ground clearance)."""
+
+    def test_walkmesh_heights(self):
+        tris = d.parse_wok(WOK)
+        self.assertEqual(len(tris), 2)
+        self.assertEqual(tris[0][0], (-5.0, -5.0, 1.0))          # the node's position added
+        # Two tiles, level 0 and level 1 (Transition 5); the second turned a quarter counterclockwise, so its slope
+        # rises northwards.
+        g = d.Ground(2, [('slope', 0, 0), ('slope', 1, 1)], 5.0, {'slope': tris})
+        self.assertAlmostEqual(g.height(0.0, 5.0), 1.0)          # west edge of the first: 0 + 1
+        self.assertAlmostEqual(g.height(10.0 - 1e-9, 5.0), 3.0)  # its east edge
+        self.assertAlmostEqual(g.height(15.0, 0.0), 6.0)         # the second's south edge: 5 + 1
+        self.assertAlmostEqual(g.height(15.0, 10.0 - 1e-9), 8.0)  # its north edge
+        self.assertIsNone(g.height(25.0, 5.0))                   # off the area
+
+    def test_parse_set(self):
+        text = '[GENERAL]\nName=X\nTransition=2.5\n\n[TILE0]\nModel=TDE01_A01\n[TILE1]\nModel=tde01_b02\n'
+        self.assertEqual(d.parse_set(text), (2.5, {0: 'tde01_a01', 1: 'tde01_b02'}))
+
+    def test_flat_ground_lifts_nothing(self):
+        shot = d.plan_flight(dict(LOW_PASS), ground=FakeGround(lambda x, y: 0.0))
+        self.assertEqual(shot['lifted'], [])
+        self.assertNotIn('lifts', shot)
+        self.assertNotIn('lifted', d.plan_flight(dict(LOW_PASS)))   # no ground: not checked
+
+    def test_a_crest_between_keys_is_cleared(self):
+        ground = FakeGround(crest)
+        shot = d.plan_flight(dict(LOW_PASS), stills=121, ground=ground)
+        self.assertEqual(len(shot['lifted']), 1)
+        lift = shot['lifted'][0]
+        self.assertGreaterEqual(lift['most'], 2.0 - 0.1)           # 4 m crest + 1 m clearance - 3 m eye
+        self.assertAlmostEqual(lift['eye'][0], 50, delta=1.0)
+        # Every pose's eye (the stills follow the same lift) is clear of the ground.
+        for pose in shot['poses']:
+            base = ground.height(*pose['at']) + pose['pivot']
+            eye = d.flight_eye(pose['at'], base, pose['dir'], pose['dist'], pose['pitch'])
+            self.assertGreaterEqual(eye[2], ground.height(eye[0], eye[1]) + d.FLIGHT_CLEARANCE - 0.1, pose)
+        # The video's frames: the pivot rises and settles smoothly, no step between frames, back to the flight's own.
+        frames = [h for seg in shot['lifts'] for h in seg['h']]
+        self.assertLess(max(abs(b - a) for a, b in zip(frames, frames[1:])), 0.02)
+        self.assertAlmostEqual(frames[0], 2.0, delta=0.01)
+        self.assertAlmostEqual(frames[-1], 2.0, delta=0.01)
+        self.assertGreaterEqual(max(frames), 2.0 + 2.0 - 0.1)
+
+    def test_two_crests_close_together_are_one_lift(self):
+        ground = FakeGround(lambda x, y: max(crest(x, y, 46), crest(x, y, 54)))
+        shot = d.plan_flight(dict(LOW_PASS), ground=ground)
+        self.assertEqual(len(shot['lifted']), 1)
+        frames = [h for seg in shot['lifts'] for h in seg['h']]
+        top = frames.index(max(frames))
+        # No bob between them: the lift rises to its top, holds and settles, never dipping on the way.
+        rising, falling = frames[:top + 1], frames[top:]
+        self.assertTrue(all(b >= a - 1e-3 for a, b in zip(rising, rising[1:])))
+        self.assertTrue(all(b <= a + 1e-3 for a, b in zip(falling, falling[1:])))
+
+    def test_a_crane_carries_its_own_lift(self):
+        spec = {**LOW_PASS, 'keys': [dict(LOW_PASS['keys'][0]), {**LOW_PASS['keys'][1], 'pivot': 2.5}]}
+        shot = d.plan_flight(spec, ground=FakeGround(crest))
+        self.assertEqual(len(shot['cranes']), 1)
+        self.assertNotIn('lifts', shot)                           # the whole flight is a crane
+        self.assertGreater(max(shot['cranes'][0]['lift']), 1.5)
+
+    def test_lift_profile_covers_every_need(self):
+        need = [0.0] * 50 + [1.0] + [0.0] * 10 + [0.5] + [0.0] * 50
+        lift = d.lift_profile(need, 10, ease=1.0)
+        self.assertTrue(all(l >= n - 1e-9 for l, n in zip(lift, need)))
+        self.assertEqual(lift[0], 0.0)
+        self.assertEqual(lift[-1], 0.0)
+
+    def test_simulated_moves_arrive_and_hold(self):
+        cams = [{'t': 0.0, 'dir': 0.0, 'dist': 5.0, 'pitch': 70.0, 'speed': 0},
+                {'t': 0.0, 'dir': 90.0, 'dist': 5.0, 'pitch': 70.0, 'speed': 20}]
+        ts = [i * 0.1 for i in range(200)]
+        got = d.simulate_cams(cams, [], ts)
+        rate = d.TURN_RATE * 20 ** 1.5
+        self.assertAlmostEqual(got[10][0], rate * 1.0, delta=0.5)   # turning at the transition's rate
+        self.assertAlmostEqual(got[-1][0], 90.0)                    # arrived, holding
+
+
 class Flights(unittest.TestCase):
     def load(self, spec):
         path = flight_file(spec)
