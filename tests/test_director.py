@@ -1361,6 +1361,12 @@ class FakeMemory:
     def floats(self, address, n):
         return [self.struct.unpack('<f', self.bytes.get(address + 4 * i, bytes(4)))[0] for i in range(n)]
 
+    def write_floats(self, address, values):
+        self.put_floats(address, values)
+
+    def close(self):
+        pass
+
 
 def client_with_camera(follow=True):
     m, L = FakeMemory(), d.CAMERA_LAYOUT
@@ -1385,6 +1391,53 @@ def client_with_camera(follow=True):
     m.put_floats(beh + L['yaw'], [180.0])
     m.put_floats(beh + L['pitch'], [45.0])
     return m
+
+
+class Fov(unittest.TestCase):
+    """--fov: the view angle written into the client's camera, and written again when the client sets it back."""
+    CAM = 0x24000000
+
+    def holder(self, memory, fov=20.0):
+        h = d.FovHolder(lambda: types.SimpleNamespace(pid=1), 'nwmain-linux', fov)
+        h.memory, h.pid = memory, 1
+        return h
+
+    def test_written_when_it_differs(self):
+        m = client_with_camera()
+        h = self.holder(m)
+        self.assertTrue(h.hold())
+        self.assertEqual(d.read_camera(m)['fov'], 20.0)
+        self.assertFalse(h.hold())   # already held: nothing written
+        m.put_floats(self.CAM + d.CAMERA_LAYOUT['fov'], [45.0])   # the client set it back
+        self.assertTrue(h.hold())
+        self.assertEqual(d.read_camera(m)['fov'], 20.0)
+        self.assertEqual(h.writes, 2)
+
+    def test_a_new_areas_camera_is_found(self):
+        m, L = client_with_camera(), d.CAMERA_LAYOUT
+        h = self.holder(m)
+        h.hold()
+        cam = 0x27000000
+        m.put_pointer(0x23000000 + L['module'][2], cam)
+        m.put_pointer(cam, m.symbols['_ZTV6Camera'] + 0x10)
+        m.put_floats(cam + L['fov'], [45.0])
+        self.assertTrue(h.hold())
+        self.assertAlmostEqual(m.floats(cam + L['fov'], 1)[0], 20.0)
+
+    def test_no_camera_writes_nothing(self):
+        m = client_with_camera()
+        m.put_pointer(0x22000000 + d.CAMERA_LAYOUT['module'][1], 0)
+        with self.assertRaisesRegex(OSError, 'not in an area'):
+            self.holder(m).hold()
+
+    def test_a_started_again_client_is_opened_again(self):
+        opened = []
+        h = d.FovHolder(lambda: types.SimpleNamespace(pid=2), 'nwmain-linux', 20.0)
+        h.memory, h.pid = client_with_camera(), 1
+        with mock.patch.object(d, 'ClientMemory', lambda pid, binary, writable: opened.append(pid) or
+                               client_with_camera()):
+            h.hold()
+        self.assertEqual((opened, h.pid), ([2], 2))
 
 
 class CameraLog(unittest.TestCase):

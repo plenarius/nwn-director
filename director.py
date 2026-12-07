@@ -2569,14 +2569,14 @@ def mapped_base(maps, real):
 class ClientMemory:
     """Reads a running Linux client's memory: its symbols' run-time addresses (the binary is position independent)."""
 
-    def __init__(self, pid, binary):
+    def __init__(self, pid, binary, writable=False):
         self.pid = pid
         with open(f'/proc/{pid}/maps') as maps:
             self.base = mapped_base(maps, os.path.realpath(binary))
         if self.base is None:
             raise OSError(f'{binary} is not mapped in process {pid}')
         self.symbols = {k: self.base + v for k, v in elf_symbols(binary, CAMERA_SYMBOLS.values()).items()}
-        self.mem = open(f'/proc/{pid}/mem', 'rb', buffering=0)
+        self.mem = open(f'/proc/{pid}/mem', 'r+b' if writable else 'rb', buffering=0)
 
     def read(self, address, size):
         self.mem.seek(address)
@@ -2588,12 +2588,16 @@ class ClientMemory:
     def floats(self, address, n):
         return list(struct.unpack(f'<{n}f', self.read(address, 4 * n)))
 
+    def write_floats(self, address, values):
+        self.mem.seek(address)
+        self.mem.write(struct.pack(f'<{len(values)}f', *values))
+
     def close(self):
         self.mem.close()
 
 
-def read_camera(memory, layout=CAMERA_LAYOUT):
-    """The client's camera as it is now (a camera log's 'client'), or raises OSError saying why it can't be read."""
+def camera_address(memory, layout=CAMERA_LAYOUT):
+    """Where the client's module camera is in its memory, or raises OSError saying why it can't be found."""
     sym = memory.symbols
     missing = [n for n in CAMERA_SYMBOLS.values() if n not in sym]
     if missing:
@@ -2607,6 +2611,13 @@ def read_camera(memory, layout=CAMERA_LAYOUT):
     vtable = memory.pointer(cam) if cam else 0
     if vtable != sym[CAMERA_SYMBOLS['camera_vtable']] + 0x10:
         raise OSError(f'the module camera is not where this client build keeps it (vtable {vtable - memory.base:#x})')
+    return cam
+
+
+def read_camera(memory, layout=CAMERA_LAYOUT):
+    """The client's camera as it is now (a camera log's 'client'), or raises OSError saying why it can't be read."""
+    sym = memory.symbols
+    cam = camera_address(memory, layout)
     camera = {
         'eye': memory.floats(cam + layout['eye'], 3),
         'orientation': memory.floats(cam + layout['orientation'], 4),
@@ -2646,6 +2657,62 @@ def client_camera(memory):
         return read_camera(memory)
     except (OSError, struct.error) as e:
         return {'unread': str(e) or type(e).__name__}
+
+
+FOV_RANGE = (5.0, 120.0)   # --fov, degrees top to bottom
+
+
+class FovHolder(threading.Thread):
+    """--fov: holds the client camera's view angle (degrees, vertical) at fov for the whole run, by writing it into
+    the client's memory (CAMERA_LAYOUT 'fov') whenever it differs: NWScript has no way to set it, and the client
+    sets it back on its own (loading an area, a cutscene's camera). Each area's camera is a new one, so it is found
+    again every time."""
+
+    INTERVAL = 0.05   # seconds between checks: a frame or two at the few frames a second the CPU draws
+
+    def __init__(self, client, binary, fov):
+        """client: a function giving the client process now (a stalled client is started again, as another)."""
+        super().__init__(daemon=True)
+        self.client, self.binary, self.fov = client, binary, fov
+        self.stop_event = threading.Event()
+        self.memory, self.pid, self.writes, self.why = None, None, 0, None
+
+    def hold(self):
+        """One check: writes the view angle if the client's camera is there and has another. True if it wrote."""
+        pid = self.client().pid
+        if self.memory is None or self.pid != pid:
+            if self.memory:
+                self.memory.close()
+            self.memory, self.pid = ClientMemory(pid, self.binary, writable=True), pid
+        cam = camera_address(self.memory)
+        address = cam + CAMERA_LAYOUT['fov']
+        if abs(self.memory.floats(address, 1)[0] - self.fov) < 1e-4:
+            return False
+        self.memory.write_floats(address, [self.fov])
+        self.writes += 1
+        return True
+
+    def run(self):
+        while not self.stop_event.wait(self.INTERVAL):
+            if self.client().poll() is not None:
+                continue
+            try:
+                self.hold()
+                self.why = None
+            except (OSError, struct.error) as e:
+                # No camera yet (logging in, between areas); a client that can't be written is said once.
+                why = str(e) or type(e).__name__
+                if why != self.why and not why.startswith(('the client has no module camera', 'the module camera')):
+                    log(f'--fov: {why}')
+                self.why = why
+
+    def stop(self):
+        self.stop_event.set()
+        if self.is_alive():
+            self.join(2)
+        log(f'--fov {self.fov:g}: written {self.writes} time' + ('' if self.writes == 1 else 's'))
+        if self.memory:
+            self.memory.close()
 
 
 def parse_json(text):
@@ -3193,7 +3260,7 @@ def cmd_film(args):
     # none where they look.
     user = os.path.expanduser(args.user_dir)
     os.environ.setdefault('NWN_HOME', user if os.path.isdir(user) else work)
-    clients, logs, slog, xvfb, sink_module, cdir = [], [], None, None, None, None
+    clients, logs, slog, xvfb, sink_module, cdir, holder = [], [], None, None, None, None, None
     try:
         home = prepare(args, game, work)
         if not args.local:
@@ -3251,6 +3318,9 @@ def cmd_film(args):
             slog = ServerLog(client_log, clients[-1])
             return slog
 
+        if getattr(args, 'fov', None):
+            holder = FovHolder(lambda: clients[-1], client_binary(game), args.fov)
+            holder.start()
         slog = log_in(slog, size, screenshot=os.path.join(out, 'no-cameraman.png') if offscreen else None,
                       raise_window=not offscreen, restart=relaunch, slow=getattr(args, 'slow', None),
                       local=args.local)
@@ -3280,7 +3350,8 @@ def cmd_film(args):
                 subprocess.run(['docker', 'rm', '-f', container_name()], capture_output=True)
                 remove_server_files(args.image, work)
 
-        cleanup(stop_clients,
+        cleanup(lambda: holder.stop() if holder else None,
+                stop_clients,
                 lambda: remove_key_copy(args),
                 lambda: stop_wine() if args.windows else None,
                 lambda: stop_process(xvfb),
@@ -3412,6 +3483,9 @@ def main():
     f.add_argument('--distance', metavar='METRES[,METRES...]',
                    help=f"spots' camera this far from the spot across the ground (default {SPOT_OUT:.1f}); the camera "
                         'is at most 40 m from the point it looks at')
+    f.add_argument('--fov', type=float, metavar='DEGREES',
+                   help="the camera's view angle, top to bottom, held for every shot: less zooms in (the game's is "
+                        '45; README: Zoom)')
     f.add_argument('--no-fog', action='store_true',
                    help="film with the areas' fog off and drawn out to 1000 m (default: the area's fog and far clip, "
                         'or the look\'s)')
@@ -3494,6 +3568,11 @@ def main():
                 die("--objects takes the Linux client only: it places objects by the client's camera, read from it")
             if not 0 < args.objects <= 1000:
                 die('--objects: METRES is more than 0 and at most 1000')
+        if args.fov is not None:
+            if not FOV_RANGE[0] <= args.fov <= FOV_RANGE[1]:
+                die(f'--fov is degrees from {FOV_RANGE[0]:g} to {FOV_RANGE[1]:g}')
+            if args.windows:
+                die("--fov takes the Linux client only: it is written into the client's memory")
         if args.slow is not None:
             if not 0.01 <= args.slow < 1:
                 die('--slow is a factor from 0.01 to just under 1 (0.1: ten times slower)')

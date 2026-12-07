@@ -146,6 +146,7 @@ Options (`./director.py film --help` for all of them):
 | `--stills N` | spots as N stills and a contact sheet instead of a video, drawn on the CPU in a virtual display; flights as N stills along the flight ([Stills along a flight](#stills-along-a-flight)) |
 | `--objects [METRES]` | with `--stills`: beside each still, the placeables, creatures and doors in it (tag, resref, position, box in the picture) and a copy of the still with them numbered; those within METRES of the shot (default 60) ([Objects in a still](#objects-in-a-still)) |
 | `--eye M[,M...]`, `--distance M[,M...]` | a spot's camera M metres over the spot's ground and M metres from it ([Camera height](#camera-height)); a list films each spot once per pair |
+| `--fov DEGREES` | the camera's view angle, top to bottom, for every shot: less zooms in (the game's is 45) ([Zoom](#zoom)) |
 | `--no-fog` | no fog in any shot (a look's too), and the far clip out to 1000 m |
 | `--slow FACTOR` | run the game on a slowed clock (0.1: ten times slower) for a video whose every frame is drawn, played at game speed ([A slowed clock](#a-slowed-clock)) |
 | `--time TIME,TIME` | film every shot at each of these times of day: `dawn`, `day`, `dusk`, `night` or an hour 0 to 23, in the area's own light ([Time of day](#time-of-day)) |
@@ -262,6 +263,23 @@ The camera is at most 40 m from the point it looks at (the game's limit as nwn-d
 ground, a camera near the ground may be pulled in a little (`derived.pulled_in` in [the camera log](#the-camera-log)).
 Checked with the camera log: `--eye 1.7 --distance 6` put the eye 1.70 m over the spot's ground and 6.0 m out, and
 `--eye 30 --distance 20` 30.0 m up and 20.0 m out.
+
+## Zoom
+
+`--fov DEGREES` sets the camera's view angle, top to bottom, for every shot, stills and videos alike: the game's is
+45, so `--fov 20` shows a little under half as much each way, things far off drawn about 2.3 times as big, and `--fov
+70` a wider view. NWScript can't set it, so nwn-director writes it into the game client's camera in its memory, as
+[the camera log](#the-camera-log) reads it, and writes it again whenever the client sets its own back (each area
+gets a new camera). The camera log's `client.fov` is the angle the still was drawn with. Only the Linux client:
+`--windows` can't take it. It is one angle for the whole run, flights too: a flight's own zoom is its keys' `distance`.
+
+```sh
+# The far side of a lake, drawn large behind a camp at the near shore.
+./director.py film mymodule.mod --local --stills 2 --flight camp.json --time night --fov 20
+```
+
+Checked with stills of the same flight key at the default and at `--fov 20`: the camera log read 45 and 20 with the
+eye in the same place, and a tent 16 m away was drawn about 2.4 times as wide (2.35 expected).
 
 ## No fog
 
