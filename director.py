@@ -394,6 +394,18 @@ def fresh_out(prefix=''):
     die(f'no free out folder like {base}')
 
 
+def given_out(path):
+    """--out as asked: made if missing, refused if it already holds anything (an earlier run's files would be mixed
+    with or replaced by this run's, and read as this run's)."""
+    out = os.path.abspath(path)
+    if os.path.isdir(out) and os.listdir(out):
+        die(f'--out {path} already holds files (an earlier run\'s?); give a new or empty folder')
+    if os.path.exists(out) and not os.path.isdir(out):
+        die(f'--out {path} is a file, not a folder')
+    os.makedirs(out, exist_ok=True)
+    return out
+
+
 def stop_on_signals(limit):
     """SIGTERM, SIGHUP and the time limit (seconds, 0 none) end the run as Ctrl-C does: through its cleanup, which
     kills the client and its display. (A run killed outright takes them with it: dies_with_us.)"""
@@ -3239,8 +3251,7 @@ def cmd_film(args):
             die('the screen is locked; unlock it and run again')
     check_tools(args)
     game = find_game(args.game, args.windows)
-    out = os.path.abspath(args.out) if args.out else fresh_out()
-    os.makedirs(out, exist_ok=True)
+    out = given_out(args.out) if args.out else fresh_out()
     offscreen = bool(args.stills or args.cpu or args.vglrun)
     args.lock = machine_lock(args.lock_wait, desktop=not offscreen)   # held until the run ends
     # Each slot's server (Docker's, or with --local the client's own) on a port of its own.

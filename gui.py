@@ -704,8 +704,7 @@ def cmd_gui(args):
             d.die(f'--only {args.only}: no such windows in {args.shots}')
     scales = parse_scales(args.scale)
     haks, tlk = hak_list(args)
-    out = os.path.abspath(args.out) if args.out else d.fresh_out('gui-')
-    os.makedirs(out, exist_ok=True)
+    out = d.given_out(args.out) if args.out else d.fresh_out('gui-')
     cache = os.path.expanduser('~/.cache/nwn-director')
     os.makedirs(cache, exist_ok=True)
     args.lock = d.machine_lock(args.lock_wait)   # held until the run ends
