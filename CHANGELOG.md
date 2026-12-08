@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **A flight's carrier can go as slow and as fast as its pacing asks** (0.11 to 21.9 m/s): the module copy carries
+  a ruleset.2da that lifts the game's movement speed caps (0.125 and 1.5 times). Under the game's floor of 1.4 m/s, a
+  slow flight's carrier ran ahead whatever its pace and reached its last key at 17 s of 56.
 - **A slow flight's carrier no longer races ahead and waits at its last key**: a carrier already past a leg's end is paced to
   reach the next leg's end on time, so it eases off without stopping. Paced by its distance back to that end, it ran on faster the further ahead it
   got: a 56 s flight at about 1 m/s reached its last key at 15 s, and the camera stood still for the rest.

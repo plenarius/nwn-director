@@ -2056,3 +2056,15 @@ class Objects(unittest.TestCase):
                     mock.patch.object(d, 'die', side_effect=SystemExit) as die, self.assertRaises(SystemExit):
                 d.main()
             self.assertIn(said, die.call_args[0][0])
+
+
+class Rules(unittest.TestCase):
+    def test_set_rules_changes_only_the_named_rows(self):
+        text = ('2DA V2.0\n\n     Label                        Value\n'
+                '319  MOVEMENT_SPEED_BONUS_DEFAULT_CAP 1.5f\n'
+                '320  MOVEMENT_SPEED_BONUS_MONK_CAP    3.0f\n'
+                '321  MOVEMENT_SPEED_PENALTY_CAP       0.125f\n')
+        out = d.set_rules(text, d.FLIGHT_CAPS)
+        self.assertIn('MOVEMENT_SPEED_PENALTY_CAP       0.01f\n', out)
+        self.assertIn('MOVEMENT_SPEED_BONUS_DEFAULT_CAP 2.0f\n', out)
+        self.assertIn('MOVEMENT_SPEED_BONUS_MONK_CAP    3.0f\n', out)
