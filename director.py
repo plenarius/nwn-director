@@ -1088,10 +1088,13 @@ def area_ground(game, erfs, dirs, are, work):
 # ---------------------------------------------------------------- flights
 
 # The flight's carrier runs at creaturespeed.2da row 8 (DM_Fast: 11 m/s running), slowed or sped up by up to 99% with
-# movement speed effects: from about 0.11 to 21.9 m/s (a slower leg waits instead).
+# movement speed effects: from about 0.11 to 21.9 m/s (a slower leg waits instead). The game caps those effects at 0.125
+# and 1.5 times (ruleset.2da), so the module copy carries its own ruleset.2da with FLIGHT_CAPS: under the game's floor
+# of 1.4 m/s, a slow flight's carrier ran ahead and reached its last key with half the flight to go.
 FLIGHT_RATE = 8
 FLIGHT_RUN = 11.0
 FLIGHT_MAX_SPEED = FLIGHT_RUN * 1.99
+FLIGHT_CAPS = {'MOVEMENT_SPEED_PENALTY_CAP': '0.01f', 'MOVEMENT_SPEED_BONUS_DEFAULT_CAP': '2.0f'}
 # A camera transition (SetCameraFacing's nTransitionType n) moves the camera at speeds measured off screen on a GTX 1050
 # (from the picture's motion): it turns at a steady TURN_RATE * n ** 1.5 degrees a second (n 2: 0.65, n 5: 2.6, n 20:
 # about 16), tilts at about PITCH_RATE * n degrees a second (n 20: 4, n 60: 12) and moves in or out at about
@@ -1817,6 +1820,30 @@ def add_anchor(game, work, git_path, x, y):
     write_gff(git, git_path)
 
 
+def flight_ruleset(game, work, unpacked):
+    """ruleset.2da with the movement speed caps a flight's carrier needs (FLIGHT_CAPS): the module's own, else the
+    game's (a hak's own ruleset.2da still wins over it)."""
+    path = os.path.join(unpacked, 'ruleset.2da')
+    if not os.path.exists(path):
+        run(['nwn_resman_extract', '--quiet', '--root', game, '--no-ovr', '-d', work, 'ruleset.2da'])
+        path = os.path.join(work, 'ruleset.2da')
+    with open(path, encoding='latin-1') as fh:
+        text = fh.read()
+    with open(os.path.join(unpacked, 'ruleset.2da'), 'w', encoding='latin-1') as fh:
+        fh.write(set_rules(text, FLIGHT_CAPS))
+
+
+def set_rules(text, rules):
+    """A ruleset.2da's text with the rows labelled in rules set to their values."""
+    out = []
+    for line in text.splitlines(keepends=True):
+        cols = line.split()
+        if len(cols) >= 3 and cols[1] in rules:
+            line = line[:line.rindex(cols[2])] + rules[cols[1]] + line[line.rindex(cols[2]) + len(cols[2]):]
+        out.append(line)
+    return ''.join(out)
+
+
 def write_gff(data, path):
     with open(path + '.json', 'w') as f:
         json.dump(data, f)
@@ -1981,6 +2008,8 @@ def prepare(args, game, work):
     add_anchor(game, work, areas[shots[0]['area']] + '.git',
                are['Width']['value'] * 5.0, are['Height']['value'] * 5.0)
 
+    if any(s['kind'] == 'flight' for s in shots):
+        flight_ruleset(game, work, unpacked)
     run(['nwn_script_comp', '--quiet', '--root', game, '-o', os.path.join(unpacked, 'dir_load.ncs'),
          os.path.join(HERE, 'nss', 'dir_load.nss')])
 
