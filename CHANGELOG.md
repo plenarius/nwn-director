@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **A slow flight's carrier no longer races ahead and waits at its last key**: a carrier already past a leg's end is paced to
+  reach the next leg's end on time, so it eases off without stopping. Paced by its distance back to that end, it ran on faster the further ahead it
+  got: a 56 s flight at about 1 m/s reached its last key at 15 s, and the camera stood still for the rest.
 - **A flight's camera keeps clear of the ground between its keys** (`--clearance`, 1 m by default): a low pass went
   through dune crests between keys. The ground is read from the area's walkmeshes, and where the eye would dip too
   low the camera is lifted smoothly; each lift is logged ([README: Ground clearance](README.md#ground-clearance)).
