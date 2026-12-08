@@ -632,11 +632,19 @@ void Dir_Pace(object o, int nPercent)
 
 // The pace that takes oCarrier, running, from where it is to vTo in fSecs, as a movement speed effect. Every leg runs,
 // so the pace always applies to the move in progress, even on a leg the carrier is late for (at 11 m/s, -99 to +99%
-// covers 0.11 to 21.9 m/s).
-void Dir_PaceFor(object oCarrier, vector vTo, float fSecs, float fRun)
+// covers 0.11 to 21.9 m/s). A carrier already past vTo (the leg from vFrom) is early: it is paced to reach the next leg's
+// end, vNext, fNext seconds after vTo, so it eases off instead of stopping (none: the slowest pace). Paced by its distance
+// back to vTo, it ran on faster the further ahead it got, and a slow 56 s flight ended in 15.
+void Dir_PaceFor(object oCarrier, vector vFrom, vector vTo, vector vNext, float fSecs, float fNext, float fRun)
 {
     vector vAt = GetPosition(oCarrier);
-    float fV = sqrt((vTo.x - vAt.x) * (vTo.x - vAt.x) + (vTo.y - vAt.y) * (vTo.y - vAt.y)) / fSecs;
+    float fV;
+    if ((vTo.x - vAt.x) * (vTo.x - vFrom.x) + (vTo.y - vAt.y) * (vTo.y - vFrom.y) >= 0.0)
+        fV = sqrt((vTo.x - vAt.x) * (vTo.x - vAt.x) + (vTo.y - vAt.y) * (vTo.y - vAt.y)) / fSecs;
+    else if (fNext > 0.0)
+        fV = sqrt((vNext.x - vAt.x) * (vNext.x - vAt.x) + (vNext.y - vAt.y) * (vNext.y - vAt.y)) / (fSecs + fNext);
+    else
+        fV = 0.0;
     float fPct = (fV / fRun - 1.0) * 100.0;
     int nPct = FloatToInt(fPct >= 0.0 ? fPct + 0.5 : fPct - 0.5);
     Dir_Pace(oCarrier, nPct > 99 ? 99 : (nPct < -99 ? -99 : nPct));
@@ -703,6 +711,7 @@ void Dir_FlightGo(object oCam, object oCarrier, object oArea, json jShot)
     json jLegs = JsonObjectGet(jShot, "legs");
     float fRun = Dir_JsonFloat(jShot, "run", 11.0);
     float fLegAt = 0.0;
+    vector vFrom = GetPosition(oCarrier);
     int i;
     for (i = 0; i < JsonGetLength(jLegs); i++)
     {
@@ -717,10 +726,17 @@ void Dir_FlightGo(object oCam, object oCarrier, object oArea, json jShot)
         json jTo = JsonObjectGet(jLeg, "to");
         location lTo = Dir_Ground(oArea, JsonGetFloat(JsonArrayGet(jTo, 0)), JsonGetFloat(JsonArrayGet(jTo, 1)));
         float fSecs = Dir_JsonFloat(jLeg, "secs", 2.0);
+        // (the next leg's end and length, for a carrier that is early: none after a wait or at the end)
+        json jNext = JsonArrayGet(jLegs, i + 1);
+        json jNextTo = JsonObjectGet(jNext, "to");
+        vector vNext = JsonGetType(jNextTo) == JSON_TYPE_ARRAY ?
+            Vector(JsonGetFloat(JsonArrayGet(jNextTo, 0)), JsonGetFloat(JsonArrayGet(jNextTo, 1)), 0.0) : Vector();
+        float fNext = JsonGetType(jNextTo) == JSON_TYPE_ARRAY ? Dir_JsonFloat(jNext, "secs", 0.0) : 0.0;
         AssignCommand(oCarrier, ActionForceMoveToLocation(lTo, TRUE, fSecs * 3.0 + 5.0));
         // The pace is worked out when the leg is due, from where the carrier really is: a carrier that lost time
         // (a detour, a slope) makes it up instead of falling further behind leg after leg.
-        DelayCommand(fLegAt, Dir_PaceFor(oCarrier, GetPositionFromLocation(lTo), fSecs, fRun));
+        DelayCommand(fLegAt, Dir_PaceFor(oCarrier, vFrom, GetPositionFromLocation(lTo), vNext, fSecs, fNext, fRun));
+        vFrom = GetPositionFromLocation(lTo);
         fLegAt += fSecs;
     }
     json jCams = JsonObjectGet(jShot, "cams");
