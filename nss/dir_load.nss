@@ -60,6 +60,7 @@
 
 const int DIRECTOR_WALKER_APPEARANCE = 298; // appearance.2da Invisible_Human_Male
 const float DIRECTOR_TICK = 1.0;            // seconds between camera updates
+const int DIRECTOR_CAM_FPS = 30;            // a circling camera is set this often a second: one big turn a tick stuttered
 const float DIRECTOR_LOAD_TIME = 6.0;       // seconds for the client to load an area
 // Camera: pitch 1 looks straight down, 89 is level.
 const float DIRECTOR_WALK_DIST = 7.0;
@@ -788,6 +789,20 @@ float Dir_SpotDir(json jShot, float fElapsed, float fSeconds)
     return fDir;
 }
 
+// A circling camera over the next tick, a snap each frame (as a crane's): one transition a tick arrived early and
+// held, a step a second on a long shot.
+void Dir_Circle(object oCam, json jShot, float fElapsed, float fSeconds, float fDist, float fPitch)
+{
+    float fFrame = 1.0 / IntToFloat(DIRECTOR_CAM_FPS);
+    int i;
+    for (i = 0; i < DIRECTOR_CAM_FPS; i++)
+    {
+        float fT = IntToFloat(i) * fFrame;
+        DelayCommand(fT, Dir_Cam(oCam, Dir_SpotDir(jShot, fElapsed + fT, fSeconds), fDist, fPitch,
+            CAMERA_TRANSITION_TYPE_SNAP));
+    }
+}
+
 // Every tick while rolling: walks follow the walker from behind, spots circle it once over the shot.
 void Dir_Track(object oCam, object oWalker, int nShot, int bWalk, float fElapsed)
 {
@@ -800,8 +815,12 @@ void Dir_Track(object oCam, object oWalker, int nShot, int bWalk, float fElapsed
     {
         json jShot = Dir_Shot(nShot);
         fSeconds = Dir_JsonFloat(jShot, "seconds", fSeconds);
-        Dir_Cam(oCam, Dir_ActorDir(jShot, fElapsed, fSeconds), Dir_JsonFloat(jShot, "distance", 6.0),
-            Dir_JsonFloat(jShot, "pitch", 75.0), CAMERA_TRANSITION_TYPE_MEDIUM);
+        if (Dir_ShotString(jShot, "camera") == "circle")
+            Dir_Circle(oCam, jShot, fElapsed, fSeconds, Dir_JsonFloat(jShot, "distance", 6.0),
+                Dir_JsonFloat(jShot, "pitch", 75.0));
+        else
+            Dir_Cam(oCam, Dir_ActorDir(jShot, fElapsed, fSeconds), Dir_JsonFloat(jShot, "distance", 6.0),
+                Dir_JsonFloat(jShot, "pitch", 75.0), CAMERA_TRANSITION_TYPE_MEDIUM);
         Dir_Keep(oCam, Dir_ShotString(jShot, "camera") == "fixed" ? oWalker : GetLocalObject(oWalker, "DIRECTOR_ACTOR"));
         if (fElapsed >= fSeconds)
             Dir_Cut(oCam, oWalker, nShot);
@@ -820,8 +839,8 @@ void Dir_Track(object oCam, object oWalker, int nShot, int bWalk, float fElapsed
     else if (bWalk)
         Dir_Cam(oCam, GetFacing(oWalker), DIRECTOR_WALK_DIST, DIRECTOR_WALK_PITCH, CAMERA_TRANSITION_TYPE_SLOW);
     else
-        Dir_Cam(oCam, Dir_SpotDir(Dir_Shot(nShot), fElapsed, fSeconds), Dir_SpotDist(Dir_Shot(nShot)),
-            Dir_SpotPitch(Dir_Shot(nShot)), CAMERA_TRANSITION_TYPE_MEDIUM);
+        Dir_Circle(oCam, Dir_Shot(nShot), fElapsed, fSeconds, Dir_SpotDist(Dir_Shot(nShot)),
+            Dir_SpotPitch(Dir_Shot(nShot)));
     Dir_Keep(oCam, oWalker);
     if ((GetLocalInt(oWalker, "DIRECTOR_DONE") && !bFlight) || fElapsed >= fSeconds)
     {
