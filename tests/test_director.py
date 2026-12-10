@@ -1492,6 +1492,8 @@ class FakeMemory:
             self.bytes[address + 4 * i] = self.struct.pack('<f', v)
 
     def pointer(self, address):
+        if address < 0x10000:   # as /proc/PID/mem answers a read of the null page
+            raise OSError(5, 'Input/output error')
         return self.struct.unpack('<Q', self.bytes.get(address, bytes(8)))[0]
 
     def floats(self, address, n):
@@ -1565,6 +1567,20 @@ class Fov(unittest.TestCase):
         m.put_pointer(0x22000000 + d.CAMERA_LAYOUT['module'][1], 0)
         with self.assertRaisesRegex(OSError, 'not in an area'):
             self.holder(m).hold()
+
+    def test_a_client_just_started_is_quietly_waited_for(self):
+        # Just after it starts, the client has no app manager yet: g_pAppManager (or what it points at) is null.
+        for link in (FakeMemory().symbols['g_pAppManager'], 0x20000000):
+            m = client_with_camera()
+            m.put_pointer(link, 0)
+            with self.assertRaisesRegex(OSError, 'not in an area'):
+                self.holder(m).hold()
+            h, said = self.holder(m), []
+            h.client = lambda: types.SimpleNamespace(pid=1, poll=lambda: None)
+            h.stop_event.wait = lambda _: len(said) > 0 or h.why is not None
+            with mock.patch.object(d, 'log', said.append):
+                h.run()
+            self.assertEqual(said, [])
 
     def test_a_started_again_client_is_opened_again(self):
         opened = []

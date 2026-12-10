@@ -2926,12 +2926,15 @@ def camera_address(memory, layout=CAMERA_LAYOUT):
     missing = [n for n in CAMERA_SYMBOLS.values() if n not in sym]
     if missing:
         raise OSError('the client has no symbol ' + ', '.join(missing))
-    p = memory.pointer(memory.pointer(sym[CAMERA_SYMBOLS['app']]))
-    for step in layout['module']:
+    # Every link is null until the client has made it (the app manager too, just after it starts): reading address 0
+    # through /proc/PID/mem is an I/O error (EIO), not a zero.
+    p = sym[CAMERA_SYMBOLS['app']]
+    for step in (0,) + tuple(layout['module']):
+        p = memory.pointer(p)
         if not p:
             raise OSError('the client has no module camera (not in an area)')
-        p = memory.pointer(p + step)
-    cam = p
+        p += step
+    cam = memory.pointer(p)
     vtable = memory.pointer(cam) if cam else 0
     if vtable != sym[CAMERA_SYMBOLS['camera_vtable']] + 0x10:
         raise OSError(f'the module camera is not where this client build keeps it (vtable {vtable - memory.base:#x})')
@@ -3034,7 +3037,8 @@ class FovHolder(threading.Thread):
         self.stop_event.set()
         if self.is_alive():
             self.join(2)
-        log(f'--fov {self.fov:g}: written {self.writes} time' + ('' if self.writes == 1 else 's'))
+        log(f'--fov {self.fov:g}: written {self.writes} time' + ('' if self.writes == 1 else 's') +
+            (f' ({self.why})' if not self.writes and self.why else ''))
         if self.memory:
             self.memory.close()
 
