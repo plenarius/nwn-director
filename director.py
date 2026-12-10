@@ -507,6 +507,10 @@ def save_client_logs(cdir, out):
 def unpack(mod, into):
     os.makedirs(into, exist_ok=True)
     run(['nwn_erf', '--quiet', '-x', '-f', os.path.abspath(mod)], cwd=into)
+    # Resrefs are case-blind to the game, but not to the files here: Neverwinter Chess keeps "Module.ifo".
+    for name in os.listdir(into):
+        if name != name.lower() and not os.path.exists(os.path.join(into, name.lower())):
+            os.rename(os.path.join(into, name), os.path.join(into, name.lower()))
 
 
 def gff(path):
@@ -652,6 +656,7 @@ SPOT_OUT = SPOT_DIST * math.sin(math.radians(SPOT_PITCH))
 NO_FOG_CLIP = 1000.0
 # SetCameraLimits (dir_load): the camera is 1 to 40 m from its pivot, 1 to 89 degrees from straight down.
 CAMERA_MAX_DIST = 40.0
+PITCH_RANGE = (1.0, 89.0)
 
 
 def spot_camera(eye=None, out=None):
@@ -672,9 +677,19 @@ def spot_camera(eye=None, out=None):
     return {'dist': round(dist, 3), 'pitch': round(pitch, 3), 'pivot': round(pivot, 3)}
 
 
-def spot_cameras(eyes, outs):
+def pitched_camera(pitch, out=None):
+    """--pitch: a spot's camera tilted pitch degrees from straight down (89: level), looking at the pivot SPOT_PIVOT
+    over the spot from `out` metres across the ground (None: SPOT_DIST from the pivot). Dies if it can't be put there."""
+    dist = round(SPOT_DIST if out is None else out / math.sin(math.radians(pitch)), 3)
+    if not 1.0 <= dist <= CAMERA_MAX_DIST:
+        die(f'--pitch {pitch:g} --distance {out:g} puts the camera {dist:.1f} m from its pivot; the game allows 1 to '
+            f'{CAMERA_MAX_DIST:.0f}')
+    return {'dist': dist, 'pitch': round(pitch, 3), 'pivot': SPOT_PIVOT}
+
+
+def spot_cameras(eyes, outs, pitch=None):
     """--eye and --distance (each a comma-separated list, or None) as spot cameras, pairwise (a single value goes
-    with each of the other's): [(label, camera)], or None when neither is given."""
+    with each of the other's), or --pitch with each --distance: [(label, camera)], or None when none is given."""
     def numbers(text, option):
         if text is None:
             return [None]
@@ -683,6 +698,14 @@ def spot_cameras(eyes, outs):
         except ValueError:
             die(f'{option} is metres, or a comma-separated list of them')
     e, o = numbers(eyes, '--eye'), numbers(outs, '--distance')
+    if pitch is not None:
+        if eyes is not None:
+            die('--pitch and --eye both set how high the camera is: give one')
+        if not PITCH_RANGE[0] <= pitch <= PITCH_RANGE[1]:
+            die(f'--pitch is degrees from {PITCH_RANGE[0]:g} (straight down) to {PITCH_RANGE[1]:g} (level): the game '
+                'camera looks no higher')
+        return [((f'p{pitch:g}' + ('' if b is None else f'-d{b:g}')).replace('.', 'p'), pitched_camera(pitch, b))
+                for b in o]
     if eyes is None and outs is None:
         return None
     if len(e) != len(o) and 1 not in (len(e), len(o)):
@@ -2926,12 +2949,15 @@ def camera_address(memory, layout=CAMERA_LAYOUT):
     missing = [n for n in CAMERA_SYMBOLS.values() if n not in sym]
     if missing:
         raise OSError('the client has no symbol ' + ', '.join(missing))
-    p = memory.pointer(memory.pointer(sym[CAMERA_SYMBOLS['app']]))
-    for step in layout['module']:
+    # Every link is null until the client has made it (the app manager too, just after it starts): reading address 0
+    # through /proc/PID/mem is an I/O error (EIO), not a zero.
+    p = sym[CAMERA_SYMBOLS['app']]
+    for step in (0,) + tuple(layout['module']):
+        p = memory.pointer(p)
         if not p:
             raise OSError('the client has no module camera (not in an area)')
-        p = memory.pointer(p + step)
-    cam = p
+        p += step
+    cam = memory.pointer(p)
     vtable = memory.pointer(cam) if cam else 0
     if vtable != sym[CAMERA_SYMBOLS['camera_vtable']] + 0x10:
         raise OSError(f'the module camera is not where this client build keeps it (vtable {vtable - memory.base:#x})')
@@ -3034,7 +3060,8 @@ class FovHolder(threading.Thread):
         self.stop_event.set()
         if self.is_alive():
             self.join(2)
-        log(f'--fov {self.fov:g}: written {self.writes} time' + ('' if self.writes == 1 else 's'))
+        log(f'--fov {self.fov:g}: written {self.writes} time' + ('' if self.writes == 1 else 's') +
+            (f' ({self.why})' if not self.writes and self.why else ''))
         if self.memory:
             self.memory.close()
 
@@ -3725,8 +3752,8 @@ def shot_specs(args):
         die('nothing to film: give --areas, --spot, --event, --scene, --flight or --actor')
     if args.stills < 0:
         die('--stills needs a number of stills')
-    if args.stills and (args.areas or args.event or args.scene or args.actor):
-        die('--stills takes spots (--spot) and flights (--flight), not --areas, --event, --scene or --actor')
+    if args.stills and (args.areas or args.scene or args.actor):
+        die('--stills takes spots (--spot, --event) and flights (--flight), not --areas, --scene or --actor')
     if args.stills == 1 and args.flight:
         die('--stills along a flight needs at least 2 (its first key and its last)')
     return specs
@@ -3771,9 +3798,9 @@ def main():
                    help='circle one place: a point in an area, or an object by tag; /FACING starts the '
                         'circle looking that way, as a bug report\'s location gives it (repeatable)')
     f.add_argument('--event', action='append', default=[], metavar='AREA@X,Y=CODE|AREA@TAG=CODE',
-                   help='a spot where CODE runs a few seconds in: a script of the module, or NWScript '
-                        'statements (checked before filming), with OBJECT_SELF the tagged object (or the '
-                        'invisible walker at the point) (repeatable)')
+                   help='a spot where CODE runs a few seconds in (with --stills: first, then the stills): a script '
+                        'of the module, or NWScript statements (checked before filming), with OBJECT_SELF the tagged '
+                        'object (or the invisible walker at the point) (repeatable)')
     f.add_argument('--scene', action='append', default=[], metavar='AREA@X,Y=CODE|AREA@TAG=CODE',
                    help='film a cutscene as a player sees it: the cameraman, visible and with its own camera, '
                         'stands at the place and CODE (a script of the module, or NWScript statements) runs on it '
@@ -3815,6 +3842,11 @@ def main():
     f.add_argument('--distance', metavar='METRES[,METRES...]',
                    help=f"spots' camera this far from the spot across the ground (default {SPOT_OUT:.1f}); the camera "
                         'is at most 40 m from the point it looks at')
+    f.add_argument('--pitch', type=float, metavar='DEGREES',
+                   help="spots' (and events') camera tilt: 1 looks straight down, 89 level, the most the game "
+                        "allows (with its 45 degree view, nothing more than about 22 degrees over the horizon shows); "
+                        f'{SPOT_DIST:g} m from a point 1 m over the spot, or --distance across the ground. Not with '
+                        '--eye')
     f.add_argument('--fov', type=float, metavar='DEGREES',
                    help="the camera's view angle, top to bottom, held for every shot: less zooms in (the game's is "
                         '45; README: Zoom)')
@@ -3890,7 +3922,7 @@ def main():
             die(f'no character at {args.character}')
         if not 1 <= args.fps <= 60:
             die('--fps is 1 to 60')
-        args.spot_cameras = spot_cameras(args.eye, args.distance)
+        args.spot_cameras = spot_cameras(args.eye, args.distance, args.pitch)
         if args.sound:
             if args.stills:
                 die('--sound is for videos; stills have none')

@@ -438,6 +438,17 @@ class ServerLogLines(unittest.TestCase):
         self.assertIsNone(self.log('a').wait_for('Joined', 0.1, fatal=False))
 
 
+class Unpack(unittest.TestCase):
+    def test_names_are_lower_case(self):
+        with tempfile.TemporaryDirectory() as t:
+            def extract(cmd, cwd):
+                for n in ('Module.ifo', 'CHESS.are', 'chess.git'):
+                    open(os.path.join(cwd, n), 'w').close()
+            with mock.patch.object(d, 'run', extract):
+                d.unpack('x.mod', t)
+            self.assertEqual(sorted(os.listdir(t)), ['chess.are', 'chess.git', 'module.ifo'])
+
+
 class ShotSpecs(unittest.TestCase):
     def args(self, **kw):
         base = dict(areas=None, spot=[], event=[], scene=[], flight=[], actor=[], stills=0)
@@ -451,6 +462,11 @@ class ShotSpecs(unittest.TestCase):
     def test_scenes(self):
         self.assertEqual(d.shot_specs(self.args(scene=['meadow@sa_wake=sao_film'])),
                          [('scene', 'meadow', 'sa_wake', 'sao_film')])
+
+    def test_stills_take_events(self):
+        # A script first (the weather, the time), then the stills.
+        self.assertEqual(d.shot_specs(self.args(event=['a@1,2/90=SetWeather(GetArea(OBJECT_SELF), 1);'], stills=1)),
+                         [('spot', 'a', '1,2/90', 'SetWeather(GetArea(OBJECT_SELF), 1);')])
 
     def test_bad_input_dies(self):
         for kw in (dict(), dict(spot=['nowhere']), dict(event=['a@b']), dict(scene=['a@b']),
@@ -1492,6 +1508,8 @@ class FakeMemory:
             self.bytes[address + 4 * i] = self.struct.pack('<f', v)
 
     def pointer(self, address):
+        if address < 0x10000:   # as /proc/PID/mem answers a read of the null page
+            raise OSError(5, 'Input/output error')
         return self.struct.unpack('<Q', self.bytes.get(address, bytes(8)))[0]
 
     def floats(self, address, n):
@@ -1565,6 +1583,20 @@ class Fov(unittest.TestCase):
         m.put_pointer(0x22000000 + d.CAMERA_LAYOUT['module'][1], 0)
         with self.assertRaisesRegex(OSError, 'not in an area'):
             self.holder(m).hold()
+
+    def test_a_client_just_started_is_quietly_waited_for(self):
+        # Just after it starts, the client has no app manager yet: g_pAppManager (or what it points at) is null.
+        for link in (FakeMemory().symbols['g_pAppManager'], 0x20000000):
+            m = client_with_camera()
+            m.put_pointer(link, 0)
+            with self.assertRaisesRegex(OSError, 'not in an area'):
+                self.holder(m).hold()
+            h, said = self.holder(m), []
+            h.client = lambda: types.SimpleNamespace(pid=1, poll=lambda: None)
+            h.stop_event.wait = lambda _: len(said) > 0 or h.why is not None
+            with mock.patch.object(d, 'log', said.append):
+                h.run()
+            self.assertEqual(said, [])
 
     def test_a_started_again_client_is_opened_again(self):
         opened = []
@@ -1782,6 +1814,16 @@ class FilmingOptions(unittest.TestCase):
         self.assertEqual(d.with_camera(shot, cams[1], True)['name'], 'a-1-2-eye30-d20')
         self.assertEqual(d.with_camera(shot, cams[1], False)['name'], 'a-1-2')
         self.assertIs(d.with_camera(shot, None, True), shot)
+
+    def test_spot_cameras_pitch(self):
+        (label, cam), = d.spot_cameras(None, None, 89)
+        self.assertEqual((label, cam), ('p89', {'dist': d.SPOT_DIST, 'pitch': 89.0, 'pivot': d.SPOT_PIVOT}))
+        cams = d.spot_cameras(None, '5,20', 30)   # 20 m: 40 m from the pivot, the most
+        self.assertEqual([c[0] for c in cams], ['p30-d5', 'p30-d20'])
+        self.assertAlmostEqual(cams[0][1]['dist'], 10.0)   # 5 m across the ground at 30 degrees from straight down
+        for eyes, outs, pitch in ((None, None, 90), (None, None, 0.5), ('2', None, 45), (None, '7', 10)):
+            with self.subTest(pitch=pitch), self.assertRaises(SystemExit):
+                d.spot_cameras(eyes, outs, pitch)
 
 
 class Sound(unittest.TestCase):

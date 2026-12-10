@@ -13,7 +13,8 @@
 //   walk  the walker walks the area's route and the camera follows it from behind at eye level
 //   spot  the walker stands at a place (a point, or an object by tag) and the camera circles it;
 //         with an "event", that runs DIRECTOR_EVENT_DELAY seconds in, so the clip shows before
-//         and after; with a "facing", the circle starts looking that way (as a player standing
+//         and after (stills: it runs first, and the stills wait DIRECTOR_EVENT_DELAY); with a
+//         "facing", the circle starts looking that way (as a player standing
 //         there faced, from a bug report)
 //   scene the cameraman, visible and out of cutscene mode, stands at a place (as a spot) and its
 //         "event" runs on it at the roll: the module's own scripts (a cutscene) move the player and
@@ -1064,6 +1065,12 @@ void Dir_Roll(object oCam, object oWalker, object oArea, int nShot)
             Dir_LookInt(jRunInto, "second", 0), 0);
     int bWalk = Dir_ShotString(jShot, "kind") == "walk";
     int bFlight = Dir_ShotString(jShot, "kind") == "flight";
+    // A spot's event before its stills runs now, before anything of the shot is scheduled (its SetTime would run
+    // them all at once), and the stills wait DIRECTOR_EVENT_DELAY for what it changed (weather, light) to show.
+    int bStillEvent = GetLocalInt(GetModule(), "DIRECTOR_STILLS") > 0 && Dir_ShotString(jShot, "kind") == "spot"
+        && Dir_ShotString(jShot, "event") != "";
+    if (bStillEvent)
+        Dir_Event(oWalker, oArea, jShot);
     // Stills: black until the camera is set (Dir_Still lifts it). A slow client can take seconds to move the
     // camera into place; the client does what the server says in order, so the first picture after the black has
     // it in place, and director.py waits for that.
@@ -1142,10 +1149,11 @@ void Dir_Roll(object oCam, object oWalker, object oArea, int nShot)
     {
         DelayCommand(0.5, Dir_Cam(oCam, Dir_SpotDir(jShot, 0.0, 1.0), Dir_SpotDist(jShot), Dir_SpotPitch(jShot),
             CAMERA_TRANSITION_TYPE_SNAP));
-        if (Dir_ShotString(jShot, "event") != "")
+        if (Dir_ShotString(jShot, "event") != "" && !bStillEvent)
             DelayCommand(1.5 + DIRECTOR_EVENT_DELAY, Dir_Event(oWalker, oArea, jShot));
     }
-    DelayCommand(1.5, Dir_Action(oCam, oWalker, nShot, bWalk, Dir_ShotString(jShot, "name")));
+    DelayCommand(1.5 + (bStillEvent ? DIRECTOR_EVENT_DELAY : 0.0),
+        Dir_Action(oCam, oWalker, nShot, bWalk, Dir_ShotString(jShot, "name")));
 }
 
 void Dir_DoShot(object oCam, int nShot)

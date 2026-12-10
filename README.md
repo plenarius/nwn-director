@@ -135,7 +135,7 @@ Options (`./director.py film --help` for all of them):
 | `--character FILE` | the cameraman's character (`.bic`), required |
 | `--areas A,B` | walkthroughs of these areas, in this order |
 | `--spot AREA@X,Y` / `--spot AREA@TAG` | circle a point, or an object by tag (repeatable); add `/FACING` (degrees, 0 east, 90 north) to start the circle looking that way |
-| `--event AREA@X,Y=CODE` / `--event AREA@TAG=CODE` | a spot where CODE runs 3 seconds in (repeatable) |
+| `--event AREA@X,Y=CODE` / `--event AREA@TAG=CODE` | a spot where CODE runs 3 seconds in; with `--stills`, CODE runs first and the stills follow 3 seconds later (set the time or the weather, then take the still) (repeatable) |
 | `--scene AREA@X,Y=CODE` / `--scene AREA@TAG=CODE` | a module's own cutscene as a player sees it: the cameraman, visible and with its interface and camera back, stands at the place and CODE runs on it at the roll; the module's scripts move the camera, for `--seconds` (repeatable) |
 | `--flight FILE` | a [flight](#flights) from the keyframes in FILE (repeatable) |
 | `--actor FILE` | an [actor](#actors): a character from the spec in FILE, standing, walking and running in a loop (repeatable) |
@@ -147,6 +147,7 @@ Options (`./director.py film --help` for all of them):
 | `--stills N` | spots as N stills and a contact sheet instead of a video, drawn on the CPU in a virtual display; flights as N stills along the flight ([Stills along a flight](#stills-along-a-flight)) |
 | `--objects [METRES]` | with `--stills`: beside each still, the placeables, creatures and doors in it (tag, resref, position, box in the picture) and a copy of the still with them numbered; those within METRES of the shot (default 60) ([Objects in a still](#objects-in-a-still)) |
 | `--eye M[,M...]`, `--distance M[,M...]` | a spot's camera M metres over the spot's ground and M metres from it ([Camera height](#camera-height)); a list films each spot once per pair |
+| `--pitch DEGREES` | a spot's camera tilt: 1 looks straight down, 89 is level and the most the game allows, so nothing higher than about 22° over the horizon shows; 9 m from the point it looks at, or `--distance` across the ground. Not with `--eye` ([Camera height](#camera-height)) |
 | `--fov DEGREES` | the camera's view angle, top to bottom, for every shot: less zooms in (the game's is 45) ([Zoom](#zoom)) |
 | `--clearance M` | how high over the ground a flight's camera keeps all the way, not only at its keys (default 1 m) ([Ground clearance](#ground-clearance)) |
 | `--no-fog` | no fog in any shot (a look's too), and the far clip out to 1000 m |
@@ -265,6 +266,22 @@ The camera is at most 40 m from the point it looks at (the game's limit as nwn-d
 ground, a camera near the ground may be pulled in a little (`derived.pulled_in` in [the camera log](#the-camera-log)).
 Checked with the camera log: `--eye 1.7 --distance 6` put the eye 1.70 m over the spot's ground and 6.0 m out, and
 `--eye 30 --distance 20` 30.0 m up and 20.0 m out.
+
+`--pitch` sets the camera's tilt instead of its height: 1 looks straight down, 89 is level. The game's camera goes no
+higher than level, so with its 45° view nothing more than about 22° over the horizon is in the picture (a low sun, not
+a high one); values outside 1 to 89 are refused. The camera is 9 m from the point 1 m over the spot, or, with
+`--distance`, that far from the spot across the ground (a list films each spot once per distance, its name ending in
+`-p85-d6`). With `/FACING` on the spot and `--stills 1`, the still looks exactly that way, and with `--event` its
+code runs first (the time, the weather), 3 seconds before the still:
+
+```sh
+# Rain at night first, then one still looking north-east, nearly level.
+./director.py film mymodule.mod --local --stills 1 --pitch 85 \
+    --event 'myarea@50,80/45=SetWeather(GetArea(OBJECT_SELF), WEATHER_RAIN); SetTime(22, 0, 0, 0);'
+```
+
+Checked with the camera log: that still's client camera looked at 45° and a pitch of 85.0, with the event logged
+5 seconds before it.
 
 ## Zoom
 
