@@ -140,6 +140,7 @@ Options (`./director.py film --help` for all of them):
 | `--flight FILE` | a [flight](#flights) from the keyframes in FILE (repeatable) |
 | `--actor FILE` | an [actor](#actors): a character from the spec in FILE, standing, walking and running in a loop (repeatable) |
 | `--cpu` | film in a virtual display of its own, drawing on the CPU at 960x540: no GPU or desktop, a few frames a second |
+| `--lighting` | with `--cpu` or `--stills`: keep shaders, enhanced lighting and shadows on, to judge light and shadows (slower frames) |
 | `--sound` | with `--cpu`: record the game's sound too, in step with the picture, with `--slow` as well ([Sound](#sound)) |
 | `--fps N` | frames a second the videos are recorded at, constant (default 30) |
 | `--master` | record losslessly (4:4:4, uncompressed sound), then make each video a ProRes 422 HQ `.mov`, to edit, and a high-quality `.mp4`, to watch, once every shot is recorded |

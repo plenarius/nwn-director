@@ -1029,6 +1029,14 @@ class Recording(unittest.TestCase):
             self.assertIn(os.path.join(t, 'a.mp4'), cmd)
 
 
+
+class CpuLighting(unittest.TestCase):
+    def test_every_lighting_key_is_one_cpu_mode_turns_down(self):
+        # --lighting puts these back to CLIENT_SETTINGS; a key CPU mode no longer sets would make it a no-op
+        for k in d.LIGHTING_KEYS:
+            self.assertIn(k, d.STILLS_SETTINGS)
+            self.assertNotEqual(d.STILLS_SETTINGS[k], d.CLIENT_SETTINGS[k])
+
 if __name__ == '__main__':
     unittest.main()
 

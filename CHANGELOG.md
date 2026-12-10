@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **`--lighting`: CPU films and stills keep their light and shadows.** `--cpu` and `--stills` turn shaders, enhanced
+  lighting and shadows off to draw faster, which made sun-height and shadow checks meaningless; with `--lighting` they
+  stay at full quality.
 - **A flight's carrier can go as slow and as fast as its pacing asks** (0.11 to 21.9 m/s): the module copy carries
   a ruleset.2da that lifts the game's movement speed caps (0.125 and 1.5 times). Under the game's floor of 1.4 m/s, a
   slow flight's carrier ran ahead whatever its pace and reached its last key at 17 s of 56.
