@@ -110,6 +110,12 @@ STILLS_SETTINGS = {
     ('graphics.framelimiter.background', 'target-fps'): '10',
 }
 
+# --lighting: the light and shadows a CPU still would otherwise lose, for checks of the light itself (sun height,
+# shadow direction, dawn and dusk); each frame costs more.
+LIGHTING_KEYS = (('graphics.general', 'shader-quality'), ('graphics.effects', 'high-quality'),
+                 ('graphics.lighting', 'enhanced'), ('graphics.shadows.creatures', 'mode'),
+                 ('graphics.shadows.environment', 'enabled'))
+
 # --slow: the frame limiter counts in game time, so on a clock slowed ten times its 10 frames a second were one a real
 # second: off, the client draws as fast as it can, every frame a new one. Texture animations on: they are what a
 # slowed clock is for.
@@ -2244,6 +2250,8 @@ def prepare_client(args):
             os.symlink(os.path.realpath(src), dst)
     cpu = args.stills or getattr(args, 'cpu', False)
     settings = {**CLIENT_SETTINGS, **(STILLS_SETTINGS if cpu else OFFSCREEN_SETTINGS if args.vglrun else {})}
+    if cpu and getattr(args, 'lighting', False):
+        settings.update({k: CLIENT_SETTINGS[k] for k in LIGHTING_KEYS})
     if getattr(args, 'slow', None):
         settings.update(SLOW_SETTINGS)
     if args.local:
@@ -3779,6 +3787,9 @@ def main():
     f.add_argument('--cpu', action='store_true',
                    help='film in a virtual display of its own, drawing on the CPU: no GPU or desktop needed, at the '
                         'few frames a second the CPU manages, at 960x540')
+    f.add_argument('--lighting', action='store_true',
+                   help='with --cpu or --stills: keep shaders, enhanced lighting and shadows at full quality '
+                        'instead of turning them off, to judge light and shadows; frames take longer')
     f.add_argument('--sound', action='store_true',
                    help="with --cpu: record the game's sound too, from a file the client writes at the pace of its "
                         "clock, so it stays in step (with --slow too: game-time sound at its own pitch). Films on the "
