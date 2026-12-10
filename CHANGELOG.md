@@ -4,6 +4,8 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **A spot's or actor's circling camera turns smoothly**: it was set once a second and arrived early, so a long
+  shot (`--seconds 540`) jumped once a second. It is now set every frame, as a crane's is.
 - **`--pitch DEGREES`: a spot's camera tilt**, 1 (straight down) to 89 (level, the game's most), 9 m from the point
   it looks at or `--distance` across the ground ([README: Camera height](README.md#camera-height)). With
   `/FACING` and `--stills 1`, a still at a set direction and tilt.
