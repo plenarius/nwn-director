@@ -452,6 +452,11 @@ class ShotSpecs(unittest.TestCase):
         self.assertEqual(d.shot_specs(self.args(scene=['meadow@sa_wake=sao_film'])),
                          [('scene', 'meadow', 'sa_wake', 'sao_film')])
 
+    def test_stills_take_events(self):
+        # A script first (the weather, the time), then the stills.
+        self.assertEqual(d.shot_specs(self.args(event=['a@1,2/90=SetWeather(GetArea(OBJECT_SELF), 1);'], stills=1)),
+                         [('spot', 'a', '1,2/90', 'SetWeather(GetArea(OBJECT_SELF), 1);')])
+
     def test_bad_input_dies(self):
         for kw in (dict(), dict(spot=['nowhere']), dict(event=['a@b']), dict(scene=['a@b']),
                    dict(spot=['a@b'], stills=-1), dict(areas='a', stills=4), dict(scene=['a@b=x'], stills=4)):
@@ -1798,6 +1803,16 @@ class FilmingOptions(unittest.TestCase):
         self.assertEqual(d.with_camera(shot, cams[1], True)['name'], 'a-1-2-eye30-d20')
         self.assertEqual(d.with_camera(shot, cams[1], False)['name'], 'a-1-2')
         self.assertIs(d.with_camera(shot, None, True), shot)
+
+    def test_spot_cameras_pitch(self):
+        (label, cam), = d.spot_cameras(None, None, 89)
+        self.assertEqual((label, cam), ('p89', {'dist': d.SPOT_DIST, 'pitch': 89.0, 'pivot': d.SPOT_PIVOT}))
+        cams = d.spot_cameras(None, '5,20', 30)   # 20 m: 40 m from the pivot, the most
+        self.assertEqual([c[0] for c in cams], ['p30-d5', 'p30-d20'])
+        self.assertAlmostEqual(cams[0][1]['dist'], 10.0)   # 5 m across the ground at 30 degrees from straight down
+        for eyes, outs, pitch in ((None, None, 90), (None, None, 0.5), ('2', None, 45), (None, '7', 10)):
+            with self.subTest(pitch=pitch), self.assertRaises(SystemExit):
+                d.spot_cameras(eyes, outs, pitch)
 
 
 class Sound(unittest.TestCase):
