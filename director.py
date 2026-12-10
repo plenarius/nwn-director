@@ -507,6 +507,10 @@ def save_client_logs(cdir, out):
 def unpack(mod, into):
     os.makedirs(into, exist_ok=True)
     run(['nwn_erf', '--quiet', '-x', '-f', os.path.abspath(mod)], cwd=into)
+    # Resrefs are case-blind to the game, but not to the files here: Neverwinter Chess keeps "Module.ifo".
+    for name in os.listdir(into):
+        if name != name.lower() and not os.path.exists(os.path.join(into, name.lower())):
+            os.rename(os.path.join(into, name), os.path.join(into, name.lower()))
 
 
 def gff(path):

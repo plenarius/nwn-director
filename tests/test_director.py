@@ -438,6 +438,17 @@ class ServerLogLines(unittest.TestCase):
         self.assertIsNone(self.log('a').wait_for('Joined', 0.1, fatal=False))
 
 
+class Unpack(unittest.TestCase):
+    def test_names_are_lower_case(self):
+        with tempfile.TemporaryDirectory() as t:
+            def extract(cmd, cwd):
+                for n in ('Module.ifo', 'CHESS.are', 'chess.git'):
+                    open(os.path.join(cwd, n), 'w').close()
+            with mock.patch.object(d, 'run', extract):
+                d.unpack('x.mod', t)
+            self.assertEqual(sorted(os.listdir(t)), ['chess.are', 'chess.git', 'module.ifo'])
+
+
 class ShotSpecs(unittest.TestCase):
     def args(self, **kw):
         base = dict(areas=None, spot=[], event=[], scene=[], flight=[], actor=[], stills=0)

@@ -4,6 +4,14 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **`--pitch DEGREES`: a spot's camera tilt**, 1 (straight down) to 89 (level, the game's most), 9 m from the point
+  it looks at or `--distance` across the ground ([README: Camera height](README.md#camera-height)). With
+  `/FACING` and `--stills 1`, a still at a set direction and tilt.
+- **Stills take `--event`**: its code runs first (set the time or the weather), and the stills follow 3 seconds later.
+- **`--fov` no longer logs an I/O error as the client starts**: it read the client's memory at address 0 before the
+  client had made its app manager. It is waited for, as a client not yet in an area is.
+- **Modules whose files have capitals in their names film**: the base game's Neverwinter Chess keeps `Module.ifo`,
+  and `film` stopped on it. A module's files are named in lower case when it is unpacked, as the game reads them.
 - **`--lighting`: CPU films and stills keep their light and shadows.** `--cpu` and `--stills` turn shaders, enhanced
   lighting and shadows off to draw faster, which made sun-height and shadow checks meaningless; with `--lighting` they
   stay at full quality.
