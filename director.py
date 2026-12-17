@@ -892,6 +892,11 @@ def actor_creature(base, spec):
                            ('tail', 'Tail_New', 'dword'), ('wings', 'Wings_New', 'dword')):
         if k in spec:
             gff_field(c, field, kind, spec[k])
+    # A body part left out of the creature is drawn as nothing wherever the armour shows bare skin (part 0-2), so the
+    # actor gets the 1 real characters carry unless the base or the spec says otherwise.
+    for creature_field, _ in BODY_PARTS.values():
+        if creature_field not in c:
+            gff_field(c, creature_field, 'byte', 1)
     for part, n in spec.get('body', {}).items():
         gff_field(c, body_part(part)[0], 'byte', n)
     feats = c.setdefault('FeatList', {'type': 'list', 'value': []})['value']
