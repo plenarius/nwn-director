@@ -519,6 +519,8 @@ class Actors(unittest.TestCase):
         self.assertEqual(c['IsPC']['value'], 0)
         self.assertEqual((c['Appearance_Type']['value'], c['Phenotype']['value'], c['Tail_New']['value']), (3, 3, 16))
         self.assertEqual(c['BodyPart_Torso']['value'], 2)
+        self.assertEqual((c['BodyPart_LBicep']['value'], c['ArmorPart_RFoot']['value']), (1, 1),
+                         'body parts the base lacks are bare skin, not nothing')
         worn = {i['__struct_id']: i for i in c['Equip_ItemList']['value']}
         self.assertEqual(sorted(worn), [0x2, 0x10, 0x40], 'the weapon kept, the cloak replaced, an armour added')
         self.assertEqual(worn[0x40]['ModelPart1']['value'], 200)
