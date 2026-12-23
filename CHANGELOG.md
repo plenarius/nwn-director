@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **`client`: a game client you drive.** `client start` logs a real client in to a local server (a module, an nwn-module
+  checkout's build, or a plain room) and leaves it running; `client run`, `shot`, `click`, `type`, `events` and `stop`
+  work it ([README: A client you drive](README.md#a-client-you-drive)).
 - **A frozen client no longer blocks a run until its time limit** (`film`, `gui`): one whose main thread stands still for
   `--frozen-after` seconds (180) is stopped and the run started again once; the second time, the run fails naming the
   area and the last thing the client did ([README: A client that freezes](README.md#a-client-that-freezes)).

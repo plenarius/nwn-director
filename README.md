@@ -685,6 +685,59 @@ reply), the rest bar at four fills, the death panel and the loading screen.
 **How long:** on a busy 4-core desktop, about 5 minutes per UI scale (79 pictures; 11 minutes for 1 and 1.5),
 most of it the client drawing on the CPU and each picture holding still for a second before it is saved.
 
+## A client you drive
+
+`director.py client` logs a real client in to a local server and leaves it running, for you (or a script) to work:
+run NWScript on the player, look at the screen, click, type, and read the NUI events the server got. It draws on the
+CPU in a virtual display of its own, as stills do.
+
+```sh
+# A plain room on the client's own server: no Docker, CD key or character. Returns once the player is in.
+./director.py client start --local --scale 1.5
+
+./director.py client run --file window.nss        # open a window (or give the NWScript itself)
+./director.py client shot /tmp/a.png              # look where its button is
+./director.py client click 960 540                # that pixel
+./director.py client events --wait 5              # {"window": "demo", "type": "click", "element": "ok", ...}
+./director.py client stop                         # the client, its server and what they left
+```
+
+What `start` runs:
+
+| | |
+|---|---|
+| `client start` | a plain room |
+| `client start MODULE.mod` | a copy of that module (haks and TLK from `--hak-dir`, `--tlk-dir`) |
+| `client start --checkout DIR` | an nwn-module checkout's film server: the module's own scripts with NWNX and a test database, built and started by its `film/run.sh` (`--build` after script changes). It takes that script's settings from the environment (`LAYONARA_HAK_DIR`, `LAYONARA_TLK`, `NWN_GFF_DIR`, `NWN_AREAS_DIR`, `FILM_AREAS`...); use a checkout of your own, as it has one film server |
+
+Except with `--local`, the server is in Docker and the client needs a CD key (`--cd-key`) and, for a module, a
+`--character`. One client at a time can use a key.
+
+| Command | |
+|---|---|
+| `run 'CODE'`, `run --file F` | run NWScript on the player (`OBJECT_SELF`) and print what the server logged meanwhile (`WriteTimestampedLogEntry`, `PrintString`). Statements, with `nw_inc_nui` included, or a whole script with its own `void main()`. Only the base game's includes are there: run a module's own code with `ExecuteScript`. Code that doesn't compile fails with the compiler's message |
+| `shot FILE.png [--crop WxH+X+Y]` | save the screen. Its pixels are the ones `click` takes, at any UI scale |
+| `click X Y [--button right] [--double] [--hold S]`, `move X Y`, `scroll X Y NOTCHES` | the mouse |
+| `type TEXT`, `key KEY...` | the keyboard: click a text box first. Keys by their X names (`Return`, `Escape`, `ctrl+a`) |
+| `events [--wait S] [--all]` | the NUI events since the last look, a JSON line each: `window`, `token`, `type`, `element`, `index`, `payload`, and for a watched bind its new `value`. `--wait` fails if none comes |
+| `status`, `stop` | the sessions; stop one |
+
+`start` also takes `--size WxH` (1280x720 times the scale), `--set SECTION/KEY=VALUE` for any other setting of the
+client's `settings.tml`, and `film`'s `--game`, `--port`, `--image`, `--lock-wait`, `--time-limit` and `--frozen-after`.
+
+- **A keeper process** holds the machine's client slot, the server, the display and the client, and removes them all when
+  stopped, at `--time-limit` (2 hours) or when the client dies. A session left behind blocks other runs until then:
+  `client stop` when done. With several sessions (`NWN_DIRECTOR_SLOTS`), every command takes `--slot`.
+- **`--foreground`** keeps `start` running until the session ends, for a job queue that counts a job as over when its
+  command returns: `queue ./director.py client start --foreground ... &`. The other commands wait until the player is in.
+- **The out folder** (`out/client-<date-time>`) has `session.log`, the server's log (`server.log`), and the client's.
+- **A click can get lost** when the client draws no frame while the button is down (a busy machine; seen in 1 of 3
+  double clicks at a load of 10). Read the event back with `events --wait`, and click again if none came, or give a
+  longer `--hold`.
+- **The module's own NUI handler** still runs: nwn-director's sets itself in front of it and passes every event on.
+- **A client that freezes** before the player is in is started again, once. Later, the session ends and the next command
+  says why: what you had done in it can't be done again for you.
+
 ## Filming off screen
 
 When VirtualGL is there, `film` runs the client in a virtual display of its own (Xvfb, 1920x1080) under VirtualGL's

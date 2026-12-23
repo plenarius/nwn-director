@@ -7,6 +7,7 @@
                                 [--look LOOK[,LOOK...]] [--time TIME[,TIME...]]
                                 --character CHAR.bic [options]
     director.py areas MODULE.mod
+    director.py client start|run|shot|click|type|events|stop ...   (a client you drive: session.py)
 
 `film` copies the module with nwn-director's script in it, runs the copy on a local server
 (Docker), logs your game client in as the cameraman and records every shot to OUT/<name>.mp4:
@@ -4094,9 +4095,11 @@ def main():
 
     import gui
     gui.add_commands(sub, USER_DIR, SERVER_IMAGE)
+    import session
+    session.add_commands(sub, USER_DIR, SERVER_IMAGE)
 
     args = p.parse_args()
-    if args.command in ('film', 'gui'):
+    if args.command in ('film', 'gui') or getattr(args, 'client_command', '') == 'start':
         check_machine_options(args)
     if args.command == 'gui':
         user = os.path.expanduser(args.user_dir)
