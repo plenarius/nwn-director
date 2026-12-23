@@ -170,6 +170,7 @@ Options (`./director.py film --help` for all of them):
 | `--cd-key FILE` | a CD key file for the client instead of your user folder's, removed from the client's folder after |
 | `--lock-wait N` | seconds to wait for another game client on the machine to finish (default 3600; 0: fail at once) |
 | `--time-limit N` | stop the run after N seconds, killing its client and display (default 7200; 0: none) |
+| `--frozen-after N` | a client whose main thread has stood still for N seconds is frozen: it is stopped and the run started again, once (default 180; 0: never) ([A client that freezes](#a-client-that-freezes)) |
 | `--port N` | the server's port on `127.0.0.1` (default 5121; change it if a server of yours already uses it) |
 | `--image IMAGE` | the server image, to match your client's version |
 | `--keep-server` | leave the server running afterwards (`docker logs nwn-director`) |
@@ -637,7 +638,7 @@ mean difference) into `report.json`, most changed first, and for each changed on
 | `--haks`, `--module`, `--tlk` | the same as SOURCE, as options; `--tlk` a custom TLK |
 | `--out DIR`, `--game DIR`, `--user-dir DIR`, `--hak-dir DIR`, `--tlk-dir DIR`, `--port N`, `--image IMAGE` | as for `film` |
 | `--client-dir DIR` | the GUI client's own user folder, kept between runs (default: a fresh one each run) |
-| `--cd-key FILE`, `--lock-wait N`, `--time-limit N` | as for `film` |
+| `--cd-key FILE`, `--lock-wait N`, `--time-limit N`, `--frozen-after N` | as for `film` |
 
 **Deterministic:** the client's settings are written afresh before every run (no key bindings or window layout
 of yours: its folder is its own, and `nwnplayer.ini` and `settings.tml` are deleted first), so every window opens
@@ -683,6 +684,59 @@ reply), the rest bar at four fills, the death panel and the loading screen.
 
 **How long:** on a busy 4-core desktop, about 5 minutes per UI scale (79 pictures; 11 minutes for 1 and 1.5),
 most of it the client drawing on the CPU and each picture holding still for a second before it is saved.
+
+## A client you drive
+
+`director.py client` logs a real client in to a local server and leaves it running, for you (or a script) to work:
+run NWScript on the player, look at the screen, click, type, and read the NUI events the server got. It draws on the
+CPU in a virtual display of its own, as stills do.
+
+```sh
+# A plain room on the client's own server: no Docker, CD key or character. Returns once the player is in.
+./director.py client start --local --scale 1.5
+
+./director.py client run --file window.nss        # open a window (or give the NWScript itself)
+./director.py client shot /tmp/a.png              # look where its button is
+./director.py client click 960 540                # that pixel
+./director.py client events --wait 5              # {"window": "demo", "type": "click", "element": "ok", ...}
+./director.py client stop                         # the client, its server and what they left
+```
+
+What `start` runs:
+
+| | |
+|---|---|
+| `client start` | a plain room |
+| `client start MODULE.mod` | a copy of that module (haks and TLK from `--hak-dir`, `--tlk-dir`) |
+| `client start --checkout DIR` | an nwn-module checkout's film server: the module's own scripts with NWNX and a test database, built and started by its `film/run.sh` (`--build` after script changes). It takes that script's settings from the environment (`LAYONARA_HAK_DIR`, `LAYONARA_TLK`, `NWN_GFF_DIR`, `NWN_AREAS_DIR`, `FILM_AREAS`...); use a checkout of your own, as it has one film server |
+
+Except with `--local`, the server is in Docker and the client needs a CD key (`--cd-key`) and, for a module, a
+`--character`. One client at a time can use a key.
+
+| Command | |
+|---|---|
+| `run 'CODE'`, `run --file F` | run NWScript on the player (`OBJECT_SELF`) and print what the server logged meanwhile (`WriteTimestampedLogEntry`, `PrintString`). Statements, with `nw_inc_nui` included, or a whole script with its own `void main()`. Only the base game's includes are there: run a module's own code with `ExecuteScript`. Code that doesn't compile fails with the compiler's message |
+| `shot FILE.png [--crop WxH+X+Y]` | save the screen. Its pixels are the ones `click` takes, at any UI scale |
+| `click X Y [--button right] [--double] [--hold S]`, `move X Y`, `scroll X Y NOTCHES` | the mouse |
+| `type TEXT`, `key KEY...` | the keyboard: click a text box first. Keys by their X names (`Return`, `Escape`, `ctrl+a`) |
+| `events [--wait S] [--all]` | the NUI events since the last look, a JSON line each: `window`, `token`, `type`, `element`, `index`, `payload`, and for a watched bind its new `value`. `--wait` fails if none comes |
+| `status`, `stop` | the sessions; stop one |
+
+`start` also takes `--size WxH` (1280x720 times the scale), `--set SECTION/KEY=VALUE` for any other setting of the
+client's `settings.tml`, and `film`'s `--game`, `--port`, `--image`, `--lock-wait`, `--time-limit` and `--frozen-after`.
+
+- **A keeper process** holds the machine's client slot, the server, the display and the client, and removes them all when
+  stopped, at `--time-limit` (2 hours) or when the client dies. A session left behind blocks other runs until then:
+  `client stop` when done. With several sessions (`NWN_DIRECTOR_SLOTS`), every command takes `--slot`.
+- **`--foreground`** keeps `start` running until the session ends, for a job queue that counts a job as over when its
+  command returns: `queue ./director.py client start --foreground ... &`. The other commands wait until the player is in.
+- **The out folder** (`out/client-<date-time>`) has `session.log`, the server's log (`server.log`), and the client's.
+- **A click can get lost** when the client draws no frame while the button is down (a busy machine; seen in 1 of 3
+  double clicks at a load of 10). Read the event back with `events --wait`, and click again if none came, or give a
+  longer `--hold`.
+- **The module's own NUI handler** still runs: nwn-director's sets itself in front of it and passes every event on.
+- **A client that freezes** before the player is in is started again, once. Later, the session ends and the next command
+  says why: what you had done in it can't be done again for you.
 
 ## Filming off screen
 
@@ -768,6 +822,7 @@ NWN_ROOT=/path/to/game ./director.py film mymodule.mod --local --stills 4 \
   display go with it (`setpriv --pdeathsig`, util-linux). What it can't take with it, the next run removes: its work
   folder (`~/.cache/nwn-director`, with the server's files and any key copy in it), the server's container and its
   sound sink. A key copy in a `--client-dir` stays until the next run in that folder replaces or removes it.
+- **A client that freezes** is stopped and its run started again, once ([below](#a-client-that-freezes)).
 - **A client that crashes** leaves its crash report (`*.nwcrash.txt`) in the out folder's `crashreport`, with its
   logs in `logs`.
 - **A client folder of its own each run**, made afresh and removed after: no settings, module, logs or key of an
@@ -781,6 +836,24 @@ NWN_ROOT=/path/to/game ./director.py film mymodule.mod --local --stills 4 \
 - **Comparing two modules** (an area before and after a change): the same `--spot`s with `--stills` on each, then
   `compare A B` writes, for each still the two have, a score and a side-by-side `A | B | difference` (as for
   [GUI shots](#gui-shots)), most changed first in `report.json`.
+
+## A client that freezes
+
+Now and then a client stops for good, and a run used to wait for it until its time limit. `film` and `gui` watch for
+that: a client whose main thread stands still for `--frozen-after` seconds (180) is stopped and the run started again
+from the beginning, once. What the first try left (stills, logs, `frozen.png`: the screen as it was) is kept in the out
+folder's `first-try`. If the second try freezes too, the run ends with exit code 1 and an error naming the area, how it
+stood still and the last lines of the server's log and the client's.
+
+- **The signal** is the main thread's count of sleeps and reads (`/proc/<pid>/task/<pid>`). That thread draws the
+  frames and loads the areas, and waits for something many times a second in both, so a still camera, a loading screen
+  and a slow frame all move the count, which the picture doesn't show. Stopped, deadlocked or in a loop, it stands still.
+- **Measured** on 8 slow cores with no GPU under a load of 10 to 20, looking every 2 seconds: the count moved between
+  almost any two looks while loading, taking stills and in play, and never stood still for two in a row; a client stopped
+  with SIGSTOP moved it not once. 180 seconds leaves room for a much slower machine.
+- **What it doesn't see:** a client that still draws but never gets any further (a loading screen that never ends)
+  isn't frozen by this measure. The waits for the server's log and `--time-limit` end those.
+- Only the client this run started is ever killed. One whose process can't be read isn't judged.
 
 ## The Windows client
 

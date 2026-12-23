@@ -7,6 +7,7 @@
                                 [--look LOOK[,LOOK...]] [--time TIME[,TIME...]]
                                 --character CHAR.bic [options]
     director.py areas MODULE.mod
+    director.py client start|run|shot|click|type|events|stop ...   (a client you drive: session.py)
 
 `film` copies the module with nwn-director's script in it, runs the copy on a local server
 (Docker), logs your game client in as the cameraman and records every shot to OUT/<name>.mp4:
@@ -431,7 +432,7 @@ def cleanup(*steps):
     """A run's cleanup: each step (a callable) runs whatever the ones before it did, and no signal (a second Ctrl-C,
     the time limit) cuts it short, so a failure early on (a full disk saving the logs) can't leave the CD key copy or
     the work folder behind. Put the key copy's removal first after the client is stopped."""
-    sigs = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM)
+    sigs = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM, signal.SIGUSR1)
     old = {s: signal.signal(s, signal.SIG_IGN) for s in sigs}
     signal.alarm(0)
     try:
@@ -489,6 +490,172 @@ def stop_process(proc):
             proc.wait(timeout=30)
         except subprocess.TimeoutExpired:
             log(f'process {proc.pid} did not end after SIGKILL')
+
+
+# ---------------------------------------------------------------- a client that freezes
+
+# Seconds the client's main thread may stand still before the client counts as frozen (--frozen-after).
+FROZEN_AFTER = 180.0
+FROZEN_POLL = 2.0
+
+
+class ClientFrozen(Exception):
+    """The game client stopped making progress; its text says how it was found."""
+
+
+def client_process(proc):
+    """The PID of the game client proc started: proc itself, or below it (vglrun's and Wine's), or None."""
+    children, names = {}, {}
+    for p in os.listdir('/proc'):
+        if p.isdigit():
+            try:
+                with open(f'/proc/{p}/stat', encoding='utf-8', errors='replace') as f:
+                    head, tail = f.read().rsplit(')', 1)
+                names[int(p)] = head.partition('(')[2]
+                children.setdefault(int(tail.split()[1]), []).append(int(p))
+            except (OSError, IndexError, ValueError):
+                pass
+    todo = [proc.pid]
+    while todo:
+        pid = todo.pop(0)
+        if names.get(pid) in (CLIENT_NAME, WINDOWS_CLIENT_NAME):
+            return pid
+        todo += children.get(pid, [])
+    return None
+
+
+def client_pulse(pid):
+    """(steps, ticks): how often the client's main thread has gone to sleep or read anything, and the CPU time (clock
+    ticks) of the whole client; None if it can't be read. The main thread draws the frames and loads the areas: it
+    waits for something many times a second in both (README: A client that freezes), and never does stopped,
+    deadlocked or caught in a loop."""
+    try:
+        with open(f'/proc/{pid}/task/{pid}/status', encoding='ascii', errors='replace') as f:
+            waits = int(re.search(r'^voluntary_ctxt_switches:\s*(\d+)', f.read(), re.M).group(1))
+        with open(f'/proc/{pid}/task/{pid}/io', encoding='ascii') as f:
+            reads = int(re.search(r'^syscr:\s*(\d+)', f.read(), re.M).group(1))
+        with open(f'/proc/{pid}/stat', encoding='utf-8', errors='replace') as f:
+            fields = f.read().rsplit(')', 1)[1].split()
+        return waits + reads, int(fields[11]) + int(fields[12])
+    except (OSError, AttributeError, IndexError, ValueError):
+        return None
+
+
+class FreezeWatch(threading.Thread):
+    """Watches the game client (client: gives its Popen, or None) and calls frozen(why) once if its main thread stands
+    still for limit seconds. A client it can't read is left alone."""
+
+    def __init__(self, client, limit, frozen):
+        super().__init__(daemon=True)
+        self.client, self.limit, self.frozen = client, limit, frozen
+        self.done = threading.Event()
+        self.proc = self.pid = self.pulse = None
+        self.still = 0.0
+
+    def look(self, seconds):
+        """One look, seconds after the last: why the client counts as frozen, or None."""
+        proc = self.client()
+        if proc is None or proc.poll() is not None:
+            self.proc = self.pulse = None
+            return None
+        if proc is not self.proc:
+            self.proc, self.pid, self.pulse = proc, None, None
+        self.pid = self.pid or client_process(proc)
+        pulse = client_pulse(self.pid) if self.pid else None
+        if pulse is None:
+            self.pid = self.pulse = None
+            return None
+        if self.pulse is None or pulse[0] != self.pulse[0]:
+            self.pulse, self.still = pulse, 0.0
+            return None
+        # A long gap is this process's (the machine or the run was suspended), not the client's.
+        self.still += min(seconds, 2 * FROZEN_POLL)
+        if self.still < self.limit:
+            return None
+        cpu = (pulse[1] - self.pulse[1]) / os.sysconf('SC_CLK_TCK') / self.still
+        return (f'its main thread has not moved for {self.still:.0f} s, ' +
+                (f'using {cpu:.0%} of a core: caught in a loop, or a frame that never ends' if cpu > 0.05 else
+                 'using no CPU: stopped, or waiting for something that never comes'))
+
+    def run(self):
+        last = time.monotonic()
+        while not self.done.wait(FROZEN_POLL):
+            now = time.monotonic()
+            why = self.look(now - last)
+            last = now
+            if why and not self.done.is_set():
+                self.frozen(why)
+                return
+
+    def stop(self):
+        self.done.set()
+        if self.is_alive():
+            self.join(10)
+
+
+def freeze_watch(client, limit):
+    """A started FreezeWatch that raises ClientFrozen in the main thread, whatever it is waiting for; None with no
+    limit. Signals, because a wait for the server's log, a still or a recorder ends early for nothing else."""
+    if not limit:
+        return None
+    why = []
+
+    def raise_it(signum, frame):
+        raise ClientFrozen(why[0] if why else 'frozen')
+
+    def frozen(text):
+        why.append(text)
+        signal.pthread_kill(threading.main_thread().ident, signal.SIGUSR1)
+    signal.signal(signal.SIGUSR1, raise_it)
+    watch = FreezeWatch(client, limit, frozen)
+    watch.start()
+    return watch
+
+
+def last_line(path):
+    """The last line with anything in it of a log file, any CD key masked; '' if there is none."""
+    try:
+        with open(path, 'rb') as f:
+            f.seek(max(0, os.path.getsize(path) - 8192))
+            lines = [ln.strip() for ln in f.read().decode(errors='replace').splitlines() if ln.strip()]
+    except OSError:
+        return ''
+    return re.sub(r'[A-Z0-9]{5}(?:-[A-Z0-9]{5}){2,}', '<key>', lines[-1])[:200] if lines else ''
+
+
+def frozen_report(why, slog, cdir):
+    """What a frozen client was doing: the shot and area, and the last lines of the server's log and its own."""
+    where = getattr(slog, 'shot', '')
+    said = [f'the server log last said: {slog.last[:160]}'] if slog and slog.last else []
+    own = last_line(os.path.join(cdir, 'logs', 'nwengineLog.txt')) if cdir else ''
+    said += [f"the client's own log last said: {own}"] if own else []
+    return f'the game client froze {"in " + where if where else "before it was in an area"}: {why}' + \
+        ''.join('; ' + s for s in said)
+
+
+def keep_first_try(out):
+    """Everything a frozen try left in out, moved to out/first-try."""
+    names = os.listdir(out)
+    os.makedirs(os.path.join(out, 'first-try'))
+    for name in names:
+        shutil.move(os.path.join(out, name), os.path.join(out, 'first-try', name))
+
+
+def twice_if_frozen(once, args, out):
+    """once(args), and once more from the start if the client froze, the first try's files kept in out/first-try. Dies
+    if it froze again."""
+    given = dict(vars(args))   # a try fills in some of its own (its client folder)
+    try:
+        once(args)
+    except ClientFrozen as e:
+        log(f'{e}. Starting the run again, once (this try: {os.path.join(out, "first-try")})')
+        keep_first_try(out)
+        if not os.path.isdir(os.environ.get('NWN_HOME', '/')):
+            del os.environ['NWN_HOME']   # the first try's work folder, gone with it
+        try:
+            once(argparse.Namespace(**given))
+        except ClientFrozen as again:
+            die(f'{again}. It froze the first time too; what both tries left is in {out}')
 
 
 def save_client_logs(cdir, out):
@@ -2087,7 +2254,8 @@ class ServerLog:
     """The server's log, line by line, as the image mirrors it to stdout. Read on a thread, so
     waiting for a line can time out."""
 
-    where, client, last = 'docker logs', None, ''   # last: the last line read, to say where a stalled client stopped
+    # last: the last line read, shot: the shot begun last, to say where a stalled client stopped
+    where, client, last, shot = 'docker logs', None, '', ''
 
     def __init__(self, path=None, client=None):
         """Docker's log of the server; or with path, the client's log file (--local: the server runs in the client,
@@ -2141,6 +2309,9 @@ class ServerLog:
                     'folder')
             die(f'the server stopped; see {self.where}')
         self.last = line or self.last
+        m = re.search(r'DIRECTOR: SHOT (\S+) in (\S+)', line)
+        if m:
+            self.shot = f'area {m.group(2)} (shot {m.group(1)})'
         return line
 
     def wait_for(self, pattern, timeout, fatal=True):
@@ -3603,7 +3774,13 @@ def cmd_film(args):
     # Each slot's server (Docker's, or with --local the client's own) on a port of its own.
     args.port = args.port or 5121 + SLOT - 1
     stop_on_signals(args.time_limit)
+    twice_if_frozen(lambda a: film_once(a, game, out), args, out)
+    log(f'done: {out}')
 
+
+def film_once(args, game, out):
+    """One try of cmd_film, from the module's copy to the cleanup. Raises ClientFrozen if the client froze."""
+    offscreen = bool(args.stills or args.cpu or args.vglrun)
     # The module's copy (unpacked and packed: twice its size) on disk, not in /tmp, which is in memory on some systems.
     cache = os.path.expanduser('~/.cache/nwn-director')
     os.makedirs(cache, exist_ok=True)
@@ -3617,7 +3794,8 @@ def cmd_film(args):
     # none where they look.
     user = os.path.expanduser(args.user_dir)
     os.environ.setdefault('NWN_HOME', user if os.path.isdir(user) else work)
-    clients, logs, slog, xvfb, sink_module, cdir, holder = [], [], None, None, None, None, None
+    clients, logs, slog, xvfb, sink_module, cdir, holder, watch = [], [], None, None, None, None, None, None
+    size = STILLS_SIZE if args.stills or args.cpu else FILM_SIZE if args.vglrun else None
     try:
         home = prepare(args, game, work)
         for shot, lifted in getattr(args, 'lifts', {}).items():
@@ -3658,7 +3836,8 @@ def cmd_film(args):
             clients.append(start_client(args, game, cdir, logs[-1]))
 
         launch()
-        size = STILLS_SIZE if args.stills or args.cpu else FILM_SIZE if args.vglrun else screen_size()
+        size = size or screen_size()
+        watch = freeze_watch(lambda: clients[-1], getattr(args, 'frozen_after', 0))
         client_log = os.path.join(cdir, 'logs', 'nwclientLog1.txt')
         if args.local:
             slog = ServerLog(client_log, clients[-1])
@@ -3697,6 +3876,10 @@ def cmd_film(args):
                            if kind == 'actor' and 'seconds' in spec])
             film_video(slog, out, size, longest, desktop=not offscreen, sink=args.sink, fps=args.fps,
                        master=args.master, slow=getattr(args, 'slow', None), sound=args.game_sound)
+    except ClientFrozen as e:
+        if offscreen:
+            grab(os.path.join(out, 'frozen.png'), size)
+        raise ClientFrozen(frozen_report(e, slog, cdir)) from None
     finally:
         def stop_clients():
             for client in clients:
@@ -3711,7 +3894,8 @@ def cmd_film(args):
                 subprocess.run(['docker', 'rm', '-f', container_name()], capture_output=True)
                 remove_server_files(args.image, work)
 
-        cleanup(lambda: holder.stop() if holder else None,
+        cleanup(lambda: watch.stop() if watch else None,
+                lambda: holder.stop() if holder else None,
                 stop_clients,
                 lambda: remove_key_copy(args),
                 lambda: stop_wine() if args.windows else None,
@@ -3721,7 +3905,6 @@ def cmd_film(args):
                 lambda: save_client_logs(cdir, out) if cdir else None,
                 stop_server,
                 lambda: shutil.rmtree(work, ignore_errors=True))
-    log(f'done: {out}')
 
 
 def shot_specs(args):
@@ -3774,9 +3957,14 @@ def add_machine_options(parser):
                              'at once)')
     parser.add_argument('--time-limit', type=float, default=7200, metavar='SECONDS',
                         help='stop the run after this long, killing its client and display (7200; 0: no limit)')
+    parser.add_argument('--frozen-after', type=float, default=FROZEN_AFTER, metavar='SECONDS',
+                        help="a game client whose main thread has stood still this long is frozen: it is stopped and "
+                             f'the run started again once ({FROZEN_AFTER:g}; 0: never; README: A client that freezes)')
 
 
 def check_machine_options(args):
+    if 0 < getattr(args, 'frozen_after', 0) < 10:
+        die('--frozen-after is at least 10 seconds (0: never)')
     if args.cd_key:
         if not os.path.isfile(args.cd_key):
             die(f'no CD key file at {args.cd_key}')
@@ -3907,9 +4095,11 @@ def main():
 
     import gui
     gui.add_commands(sub, USER_DIR, SERVER_IMAGE)
+    import session
+    session.add_commands(sub, USER_DIR, SERVER_IMAGE)
 
     args = p.parse_args()
-    if args.command in ('film', 'gui'):
+    if args.command in ('film', 'gui') or getattr(args, 'client_command', '') == 'start':
         check_machine_options(args)
     if args.command == 'gui':
         user = os.path.expanduser(args.user_dir)

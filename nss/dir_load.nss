@@ -1205,6 +1205,8 @@ void Dir_DoShot(object oCam, int nShot)
         Dir_DoShot(oCam, nShot + 1);
         return;
     }
+    // Before the client is sent there: if it freezes loading the area, this says which.
+    Dir_Log("SHOT " + sName + " in " + sArea);
     Dir_Set(oArea, jShot, lStart);
     // A flight's carrier walks at creaturespeed.2da row 8 (DM_Fast), paced up or down from there (director.py).
     object oWalker = Dir_Walker(lStart, Dir_ShotString(jShot, "kind") == "flight" ? 8 : -1);

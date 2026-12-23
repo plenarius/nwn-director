@@ -416,6 +416,7 @@ class Runner:
         record = {'window': shot['window'], 'files': [], 'failed': [],
                   'staged': [s['nss'] for s in shot.get('steps', []) if 'nss' in s]}
         d.log(f'{shot["window"]}')
+        self.slog.shot = f'the shot of {shot["window"]}'
         self.park()
         for step in shot.get('steps', []):
             self.step(shot['window'], step, record)
@@ -495,8 +496,9 @@ def start_gui_client(args, game, cdir, logfile, connect):
     env = d.client_env(args, dict(os.environ, LIBGL_ALWAYS_SOFTWARE='1', GALLIUM_DRIVER='llvmpipe',
                                   __GLX_VENDOR_LIBRARY_NAME='mesa', SDL_AUDIODRIVER='dummy', ALSOFT_DRIVERS='null'))
     cmd = [binary, '-userdirectory', cdir] + (['+connect', f'127.0.0.1:{args.port}'] if connect else [])
-    return subprocess.Popen(d.dies_with_us(cmd), cwd=os.path.dirname(binary), stdout=logfile,
-                            stderr=subprocess.STDOUT, env=env)
+    args.running = subprocess.Popen(d.dies_with_us(cmd), cwd=os.path.dirname(binary), stdout=logfile,
+                                    stderr=subprocess.STDOUT, env=env)   # what the freeze watch watches
+    return args.running
 
 
 def start_display(screen):
@@ -711,11 +713,17 @@ def cmd_gui(args):
     args.port = args.port or 5121 + d.SLOT - 1
     d.stop_on_signals(args.time_limit)
     d.remove_dead_runs(cache, args.image)
+    d.twice_if_frozen(lambda a: gui_once(a, game, out, shots, scales, haks, tlk, cache), args, out)
+
+
+def gui_once(args, game, out, shots, scales, haks, tlk, cache):
+    """One try of cmd_gui, from the module to the manifest. Raises ClientFrozen if the client froze."""
+    run_scale.steps = 0
     work = tempfile.mkdtemp(prefix=d.work_prefix('gui'), dir=cache)
     args.client_dir = args.client_dir or os.path.join(work, 'client')
     user = os.path.expanduser(args.user_dir)
     os.environ.setdefault('NWN_HOME', user if os.path.isdir(user) else work)
-    slog = None
+    slog = watch = None
     started = time.time()
     try:
         home = make_module(game, work, haks, tlk)
@@ -725,12 +733,17 @@ def cmd_gui(args):
         slog.wait_for(r'DIRECTOR: module loaded', 300)
         db = os.path.join(home, 'database', 'director.sqlite3')
         runs = {}
+        args.running = None
+        watch = d.freeze_watch(lambda: args.running, getattr(args, 'frozen_after', 0))
         for scale in scales:
             t = time.time()
             manifest = run_scale(args, game, shots, (slog, db, args.port), scale, os.path.join(out, scale_dir(scale)))
             runs[scale_dir(scale)] = {'seconds': round(time.time() - t), 'shots': manifest}
+    except d.ClientFrozen as e:
+        raise d.ClientFrozen(d.frozen_report(e, slog, args.client_dir)) from None
     finally:
-        d.cleanup(lambda: d.remove_key_copy(args),
+        d.cleanup(lambda: watch.stop() if watch else None,
+                  lambda: d.remove_key_copy(args),
                   lambda: slog.close() if slog else None,
                   lambda: subprocess.run(['docker', 'rm', '-f', d.container_name()], capture_output=True),
                   lambda: d.remove_server_files(args.image, work),
