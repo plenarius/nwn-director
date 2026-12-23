@@ -170,6 +170,7 @@ Options (`./director.py film --help` for all of them):
 | `--cd-key FILE` | a CD key file for the client instead of your user folder's, removed from the client's folder after |
 | `--lock-wait N` | seconds to wait for another game client on the machine to finish (default 3600; 0: fail at once) |
 | `--time-limit N` | stop the run after N seconds, killing its client and display (default 7200; 0: none) |
+| `--frozen-after N` | a client whose main thread has stood still for N seconds is frozen: it is stopped and the run started again, once (default 180; 0: never) ([A client that freezes](#a-client-that-freezes)) |
 | `--port N` | the server's port on `127.0.0.1` (default 5121; change it if a server of yours already uses it) |
 | `--image IMAGE` | the server image, to match your client's version |
 | `--keep-server` | leave the server running afterwards (`docker logs nwn-director`) |
@@ -637,7 +638,7 @@ mean difference) into `report.json`, most changed first, and for each changed on
 | `--haks`, `--module`, `--tlk` | the same as SOURCE, as options; `--tlk` a custom TLK |
 | `--out DIR`, `--game DIR`, `--user-dir DIR`, `--hak-dir DIR`, `--tlk-dir DIR`, `--port N`, `--image IMAGE` | as for `film` |
 | `--client-dir DIR` | the GUI client's own user folder, kept between runs (default: a fresh one each run) |
-| `--cd-key FILE`, `--lock-wait N`, `--time-limit N` | as for `film` |
+| `--cd-key FILE`, `--lock-wait N`, `--time-limit N`, `--frozen-after N` | as for `film` |
 
 **Deterministic:** the client's settings are written afresh before every run (no key bindings or window layout
 of yours: its folder is its own, and `nwnplayer.ini` and `settings.tml` are deleted first), so every window opens
@@ -768,6 +769,7 @@ NWN_ROOT=/path/to/game ./director.py film mymodule.mod --local --stills 4 \
   display go with it (`setpriv --pdeathsig`, util-linux). What it can't take with it, the next run removes: its work
   folder (`~/.cache/nwn-director`, with the server's files and any key copy in it), the server's container and its
   sound sink. A key copy in a `--client-dir` stays until the next run in that folder replaces or removes it.
+- **A client that freezes** is stopped and its run started again, once ([below](#a-client-that-freezes)).
 - **A client that crashes** leaves its crash report (`*.nwcrash.txt`) in the out folder's `crashreport`, with its
   logs in `logs`.
 - **A client folder of its own each run**, made afresh and removed after: no settings, module, logs or key of an
@@ -781,6 +783,24 @@ NWN_ROOT=/path/to/game ./director.py film mymodule.mod --local --stills 4 \
 - **Comparing two modules** (an area before and after a change): the same `--spot`s with `--stills` on each, then
   `compare A B` writes, for each still the two have, a score and a side-by-side `A | B | difference` (as for
   [GUI shots](#gui-shots)), most changed first in `report.json`.
+
+## A client that freezes
+
+Now and then a client stops for good, and a run used to wait for it until its time limit. `film` and `gui` watch for
+that: a client whose main thread stands still for `--frozen-after` seconds (180) is stopped and the run started again
+from the beginning, once. What the first try left (stills, logs, `frozen.png`: the screen as it was) is kept in the out
+folder's `first-try`. If the second try freezes too, the run ends with exit code 1 and an error naming the area, how it
+stood still and the last lines of the server's log and the client's.
+
+- **The signal** is the main thread's count of sleeps and reads (`/proc/<pid>/task/<pid>`). That thread draws the
+  frames and loads the areas, and waits for something many times a second in both, so a still camera, a loading screen
+  and a slow frame all move the count, which the picture doesn't show. Stopped, deadlocked or in a loop, it stands still.
+- **Measured** on 8 slow cores with no GPU under a load of 10 to 20, looking every 2 seconds: the count moved between
+  almost any two looks while loading, taking stills and in play, and never stood still for two in a row; a client stopped
+  with SIGSTOP moved it not once. 180 seconds leaves room for a much slower machine.
+- **What it doesn't see:** a client that still draws but never gets any further (a loading screen that never ends)
+  isn't frozen by this measure. The waits for the server's log and `--time-limit` end those.
+- Only the client this run started is ever killed. One whose process can't be read isn't judged.
 
 ## The Windows client
 

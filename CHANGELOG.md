@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **A frozen client no longer blocks a run until its time limit** (`film`, `gui`): one whose main thread stands still for
+  `--frozen-after` seconds (180) is stopped and the run started again once; the second time, the run fails naming the
+  area and the last thing the client did ([README: A client that freezes](README.md#a-client-that-freezes)).
 - **A spot's or actor's circling camera turns smoothly**: it was set once a second and arrived early, so a long
   shot (`--seconds 540`) jumped once a second. It is now set every frame, as a crane's is.
 - **`--pitch DEGREES`: a spot's camera tilt**, 1 (straight down) to 89 (level, the game's most), 9 m from the point
