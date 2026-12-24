@@ -2340,6 +2340,14 @@ class ServerLog:
 
 # ---------------------------------------------------------------- client
 
+def window_settings(size):
+    """The client's window at size ('960x540'), its virtual display's: on a display smaller than the player's own
+    resolution the client still draws the view at that resolution, and only its bottom left corner is on the screen."""
+    width, height = size.split('x')
+    return {(f'graphics.window.{mode}', side): n for mode in ('fullscreen', 'windowed')
+            for side, n in (('width', width), ('height', height))}
+
+
 def client_settings(src, dst, settings):
     """Write the cameraman client's settings.tml: the player's own (src) with settings ((section, key) -> TOML value)
     changed line by line, so the rest of the file stays as the client wrote it. A key the file lacks goes under its
@@ -2449,6 +2457,8 @@ def prepare_client(args):
             os.symlink(os.path.realpath(src), dst)
     cpu = args.stills or getattr(args, 'cpu', False)
     settings = {**CLIENT_SETTINGS, **(STILLS_SETTINGS if cpu else OFFSCREEN_SETTINGS if args.vglrun else {})}
+    if cpu or args.vglrun:
+        settings.update(window_settings(STILLS_SIZE if cpu else FILM_SIZE))
     if cpu and getattr(args, 'lighting', False):
         settings.update({k: CLIENT_SETTINGS[k] for k in LIGHTING_KEYS})
     if getattr(args, 'slow', None):
