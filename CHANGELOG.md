@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## Unreleased
 
+- **Stills and `--cpu` films show the whole view**: with a player's resolution over 960x540 in their settings, the
+  client drew at that size and only the picture's bottom left corner was saved. The client's window is now its virtual
+  display's size.
 - **`client`: a game client you drive.** `client start` logs a real client in to a local server (a module, an nwn-module
   checkout's build, or a plain room) and leaves it running; `client run`, `shot`, `click`, `type`, `events` and `stop`
   work it ([README: A client you drive](README.md#a-client-you-drive)).

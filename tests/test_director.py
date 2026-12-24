@@ -378,6 +378,17 @@ class ClientSettings(unittest.TestCase):
         self.assertEqual(t['client']['identity']['name'], 'director')
         self.assertEqual(t['graphics']['grass']['mode'], 0)
 
+    def test_window_is_the_displays_size_not_the_players(self):
+        src, dst = os.path.join(self.dir, 'src.tml'), os.path.join(self.dir, 'dst.tml')
+        with open(src, 'w') as fh:
+            fh.write('[graphics.window.fullscreen]\nheight = 1080\nwidth = 1920\n'
+                     '[graphics.window.windowed]\nborderless = false\nheight = 900\n')
+        d.client_settings(src, dst, d.window_settings('960x540'))
+        with open(dst, 'rb') as fh:
+            window = tomllib.load(fh)['graphics']['window']
+        self.assertEqual(window['fullscreen'], {'width': 960, 'height': 540})
+        self.assertEqual(window['windowed'], {'borderless': False, 'width': 960, 'height': 540})
+
 
 class ClientAliases(unittest.TestCase):
     def test_player_folders_moved_to_client(self):
